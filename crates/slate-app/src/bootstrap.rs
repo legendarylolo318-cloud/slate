@@ -34,6 +34,49 @@ impl std::fmt::Display for NoFirstFrame {
 }
 
 impl std::error::Error for NoFirstFrame {}
+
+/// The Wayland compositor could not be reached. winit allows one event loop per
+/// process, so the X11 fallback runs in a fresh process (see `run`).
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+struct WaylandUnavailable(String);
+
+#[cfg(target_os = "linux")]
+impl std::fmt::Display for WaylandUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "could not connect to the Wayland compositor: {}", self.0)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl std::error::Error for WaylandUnavailable {}
+
+/// Set in the relaunched child to make it use X11 (read by `display_server`).
+#[cfg(target_os = "linux")]
+const X11_FALLBACK_ENV: (&str, &str) = ("WINIT_UNIX_BACKEND", "x11");
+
+/// Native Wayland on a Wayland session, X11 only without one.
+#[cfg(target_os = "linux")]
+fn display_server() -> Option<slate_core::window_state::DisplayServer> {
+    slate_core::window_state::display_server(|k| std::env::var(k).ok())
+}
+
+/// A winit event loop pinned to `server`.
+#[cfg(target_os = "linux")]
+fn event_loop_for(
+    server: slate_core::window_state::DisplayServer,
+) -> slint::winit_030::EventLoopBuilder {
+    use slate_core::window_state::DisplayServer;
+    use slint::winit_030::winit::platform::{
+        wayland::EventLoopBuilderExtWayland, x11::EventLoopBuilderExtX11,
+    };
+    let mut builder = slint::winit_030::winit::event_loop::EventLoop::with_user_event();
+    match server {
+        DisplayServer::Wayland => builder.with_wayland(),
+        DisplayServer::X11 => builder.with_x11(),
+    };
+    builder
+}
 const INDEX_ENV: &str = "SLATE_RENDERER_INDEX";
 
 #[derive(Clone, Copy, Debug)]
@@ -72,6 +115,11 @@ impl Renderer {
 
     fn select(self) -> Result<(), slint::PlatformError> {
         let sel = slint::BackendSelector::new().backend_name("winit".into());
+        #[cfg(target_os = "linux")]
+        let sel = match display_server() {
+            Some(server) => sel.with_winit_event_loop_builder(event_loop_for(server)),
+            None => sel,
+        };
         match self {
             #[cfg(target_os = "linux")]
             Self::SkiaVulkan => sel.renderer_name("skia".into()).require_vulkan(),
@@ -148,6 +196,23 @@ pub fn run(
     let started = Instant::now();
     let outcome = launch(forced.as_deref(), index, inbox.clone(), link);
 
+    // Wayland is preferred but unreachable: retry the same renderer on X11 when
+    // the session offers it (XWayland or a plain X server).
+    #[cfg(target_os = "linux")]
+    let outcome = match outcome {
+        Err(e)
+            if e.downcast_ref::<WaylandUnavailable>().is_some()
+                && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty()) =>
+        {
+            tracing::warn!(error = %format!("{e:#}"), "Wayland unavailable; relaunching on X11");
+            if let Some(inbox) = &inbox {
+                inbox.detach();
+            }
+            return respawn(index, inbox.as_ref(), Some(X11_FALLBACK_ENV));
+        }
+        other => other,
+    };
+
     match outcome {
         Err(e)
             if forced.is_none()
@@ -166,7 +231,7 @@ pub fn run(
                         error = %format!("{e:#}"),
                         "renderer failed during startup; retrying with the next one"
                     );
-                    respawn(index + 1, inbox.as_ref())
+                    respawn(index + 1, inbox.as_ref(), None)
                 }
                 None => Err(e.context("every renderer failed to start")),
             }
@@ -328,9 +393,15 @@ fn launch(
         }
         None => {
             let renderer = *CHAIN.get(index).context("no renderer compiled in")?;
-            renderer
-                .select()
-                .map_err(|e| anyhow::anyhow!("selecting {}: {e}", renderer.name()))?;
+            renderer.select().map_err(|e| {
+                #[cfg(target_os = "linux")]
+                if display_server() == Some(slate_core::window_state::DisplayServer::Wayland) {
+                    return anyhow::Error::new(WaylandUnavailable(e.to_string()));
+                }
+                anyhow::anyhow!("selecting {}: {e}", renderer.name())
+            })?;
+            #[cfg(target_os = "linux")]
+            tracing::info!(display_server = ?display_server(), "UI display server");
             chosen = Some(renderer);
             mark_renderer_pending(renderer.name());
             renderer.name().to_string()
@@ -673,11 +744,16 @@ fn wire(window: &AppWindow, backend: &Backend) {
 /// Slint fixes its platform once per process, so trying another renderer needs
 /// a fresh process. The launch-time scrub removed the user's proxy variables
 /// from this process; hand them back so the child scrubs from the same input.
-fn respawn(next_index: usize, inbox: Option<&Inbox>) -> anyhow::Result<()> {
+fn respawn(
+    next_index: usize,
+    inbox: Option<&Inbox>,
+    extra_env: Option<(&str, &str)>,
+) -> anyhow::Result<()> {
     let exe = std::env::current_exe().context("locating own executable")?;
     let mut child = std::process::Command::new(exe)
         .args(std::env::args_os().skip(1))
         .envs(slate_core::proxy::scrubbed_env().iter().cloned())
+        .envs(extra_env)
         .env(INDEX_ENV, next_index.to_string())
         .stdin(std::process::Stdio::piped())
         .spawn()

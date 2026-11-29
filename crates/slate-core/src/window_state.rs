@@ -258,11 +258,35 @@ fn contains(m: Rect, px: i32, py: i32) -> bool {
     px >= m.x && px < m.x + m.w && py >= m.y && py < m.y + m.h
 }
 
+/// The display server the UI connects to on Linux.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayServer {
+    Wayland,
+    X11,
+}
+
+/// Native Wayland whenever a Wayland session is present; X11 only without one.
+/// `WINIT_UNIX_BACKEND=x11|wayland` overrides (winit 0.30 no longer reads it, so
+/// Slate does). `None`: neither is advertised, so leave the choice to winit.
+pub fn display_server(env: impl Fn(&str) -> Option<String>) -> Option<DisplayServer> {
+    let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
+    match env("WINIT_UNIX_BACKEND").as_deref() {
+        Some("x11") => return Some(DisplayServer::X11),
+        Some("wayland") => return Some(DisplayServer::Wayland),
+        _ => {}
+    }
+    if set("WAYLAND_DISPLAY") || set("WAYLAND_SOCKET") {
+        Some(DisplayServer::Wayland)
+    } else if set("DISPLAY") {
+        Some(DisplayServer::X11)
+    } else {
+        None
+    }
+}
+
 /// Wayland sessions do not let a client place its window.
 pub fn positioning_supported(env: impl Fn(&str) -> Option<String>) -> bool {
-    let set = |k: &str| env(k).is_some_and(|v| !v.is_empty());
-    let forced_x11 = env("WINIT_UNIX_BACKEND").is_some_and(|v| v == "x11");
-    !(set("WAYLAND_DISPLAY") && !forced_x11)
+    display_server(env) != Some(DisplayServer::Wayland)
 }
 
 #[cfg(test)]
@@ -473,5 +497,44 @@ mod tests {
             ("WINIT_UNIX_BACKEND", "x11")
         ])));
         assert!(positioning_supported(env(&[("WAYLAND_DISPLAY", "")])));
+    }
+
+    #[test]
+    fn display_server_prefers_native_wayland() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| {
+                pairs
+                    .iter()
+                    .find(|(n, _)| *n == k)
+                    .map(|(_, v)| (*v).to_string())
+            }
+        };
+        let w = Some(DisplayServer::Wayland);
+        let x = Some(DisplayServer::X11);
+        assert_eq!(display_server(env(&[])), None);
+        assert_eq!(display_server(env(&[("DISPLAY", ":0")])), x);
+        assert_eq!(display_server(env(&[("WAYLAND_DISPLAY", "wayland-1")])), w);
+        // An XWayland DISPLAY next to a Wayland socket still means Wayland.
+        assert_eq!(
+            display_server(env(&[("WAYLAND_DISPLAY", "wayland-1"), ("DISPLAY", ":1")])),
+            w
+        );
+        assert_eq!(display_server(env(&[("WAYLAND_SOCKET", "3")])), w);
+        assert_eq!(
+            display_server(env(&[("WAYLAND_DISPLAY", ""), ("DISPLAY", ":1")])),
+            x
+        );
+        assert_eq!(
+            display_server(env(&[
+                ("WAYLAND_DISPLAY", "wayland-1"),
+                ("DISPLAY", ":1"),
+                ("WINIT_UNIX_BACKEND", "x11")
+            ])),
+            x
+        );
+        assert_eq!(
+            display_server(env(&[("DISPLAY", ":1"), ("WINIT_UNIX_BACKEND", "wayland")])),
+            w
+        );
     }
 }
