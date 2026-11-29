@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.1.1] - 2026-11-28
+
+### Fixed
+- Linux: Slate now picks its display server itself instead of leaving it to winit's
+  default: native Wayland whenever a Wayland session is present (even with XWayland
+  running), X11 only without one. If the Wayland compositor cannot be reached and X11 is
+  available, Slate relaunches itself on X11. `WINIT_UNIX_BACKEND=x11` (or `wayland`)
+  forces the choice again; winit 0.30 had stopped reading it.
+
 ## [2.1.0] - 2026-11-25
 
 Two small features and a sign-in fix. Also carries the 2.0.1 fixes below, which had no
