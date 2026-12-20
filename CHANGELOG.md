@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [2.5.0] - 2026-12-20
 
 A smaller Slate that builds faster, plus the fixes SONE made up to 2026-12.
 
@@ -41,6 +41,8 @@ A smaller Slate that builds faster, plus the fixes SONE made up to 2026-12.
 - Mixes could stay a day out of date.
 - A playlist change that failed half-way left the old track list on show.
 - "View all" pages that came up empty.
+- Security: `serde_json` 1.0.154 → 1.0.157 (RUSTSEC-2026-0649, -0650 and -0659; -0650 is a
+  stack overflow when parsing untrusted input).
 
 ## [2.1.1] - 2026-11-28
 
