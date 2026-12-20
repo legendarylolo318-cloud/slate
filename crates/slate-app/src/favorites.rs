@@ -436,26 +436,6 @@ impl Backend {
             self.fill_custom(text);
             return;
         }
-        if kind == "party-set" {
-            self.party_save_set(text);
-            return;
-        }
-        if kind == "import-review" {
-            if target == "dismissed" {
-                crate::service_import::forget();
-            } else {
-                self.service_import_create(target == "all");
-            }
-            return;
-        }
-        if kind == "queue-link" {
-            if target == "dismissed" {
-                crate::queue_link::forget();
-                return;
-            }
-            self.queue_link_accepted(target == "replace");
-            return;
-        }
         let (kind, target, text) = (
             kind.to_string(),
             target.to_string(),

@@ -71,36 +71,8 @@ pub async fn notify_track_started(
     Ok(())
 }
 
-pub async fn notify_track_paused(state: &AppState) -> Result<(), SlateError> {
-    state.tidal_reporter.on_pause().await;
-    state.scrobble_manager.on_pause().await;
-    Ok(())
-}
-
-pub async fn notify_track_resumed(state: &AppState) -> Result<(), SlateError> {
-    state.tidal_reporter.on_resume().await;
-    state.scrobble_manager.on_resume().await;
-    Ok(())
-}
-
-pub async fn notify_track_seeked(state: &AppState) -> Result<(), SlateError> {
-    state.tidal_reporter.on_seek().await;
-    state.scrobble_manager.on_seek().await;
-    Ok(())
-}
-
-pub async fn notify_track_stopped(state: &AppState) -> Result<(), SlateError> {
-    state.tidal_reporter.on_track_stopped().await;
-    state.scrobble_manager.on_track_stopped().await;
-    Ok(())
-}
-
 pub async fn get_scrobble_status(state: &AppState) -> Result<Vec<ProviderStatus>, SlateError> {
     Ok(state.scrobble_manager.provider_statuses().await)
-}
-
-pub async fn get_scrobble_queue_size(state: &AppState) -> Result<usize, SlateError> {
-    Ok(state.scrobble_manager.queue_size().await)
 }
 
 pub async fn connect_listenbrainz(state: &AppState, token: String) -> Result<String, SlateError> {
@@ -121,12 +93,12 @@ pub async fn connect_listenbrainz(state: &AppState, token: String) -> Result<Str
         .await;
 
     // Save credentials to settings
-    if let Some(mut settings) = state.load_settings() {
+    if let Ok(mut settings) = state.edit_settings() {
         settings.scrobble.listenbrainz = Some(ListenBrainzCredentials {
             token,
             username: username.clone(),
         });
-        state.save_settings(&settings)?;
+        settings.save()?;
     }
 
     Ok(username)
@@ -134,7 +106,7 @@ pub async fn connect_listenbrainz(state: &AppState, token: String) -> Result<Str
 
 pub async fn disconnect_provider(state: &AppState, provider: String) -> Result<(), SlateError> {
     // Clear credentials from settings
-    if let Some(mut settings) = state.load_settings() {
+    if let Ok(mut settings) = state.edit_settings() {
         match provider.as_str() {
             "lastfm" => settings.scrobble.lastfm = None,
             "listenbrainz" => settings.scrobble.listenbrainz = None,
@@ -145,7 +117,7 @@ pub async fn disconnect_provider(state: &AppState, provider: String) -> Result<(
                 )));
             }
         }
-        state.save_settings(&settings)?;
+        settings.save()?;
     }
 
     state.scrobble_manager.remove_provider(&provider).await;
@@ -248,7 +220,7 @@ pub async fn complete_audioscrobbler_auth(
         .await;
 
     // Save credentials
-    if let Some(mut settings) = state.load_settings() {
+    if let Ok(mut settings) = state.edit_settings() {
         let creds = LastfmCredentials {
             session_key,
             username: username.clone(),
@@ -258,7 +230,7 @@ pub async fn complete_audioscrobbler_auth(
             "librefm" => settings.scrobble.librefm = Some(creds),
             _ => {}
         }
-        state.save_settings(&settings)?;
+        settings.save()?;
     }
 
     // Register provider with the scrobble manager

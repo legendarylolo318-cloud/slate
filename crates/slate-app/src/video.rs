@@ -242,7 +242,7 @@ impl Backend {
             let mut tick = tokio::time::interval(Duration::from_millis(500));
             loop {
                 tick.tick().await;
-                let (pos, dur, eos) = {
+                let (pos, dur, eos, playing) = {
                     let Ok(guard) = this.video.lock() else { return };
                     let Some(s) = guard.as_ref() else { return };
                     let pos = s.pipeline.query_position::<gst::ClockTime>();
@@ -252,8 +252,16 @@ impl Backend {
                         .bus()
                         .and_then(|b| b.pop_filtered(&[gst::MessageType::Eos]))
                         .is_some();
-                    (pos, dur, eos)
+                    let playing = s.pipeline.current_state() == gst::State::Playing;
+                    (pos, dur, eos, playing)
                 };
+                if !this
+                    .shared
+                    .playing
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    this.keep_awake(playing, playing);
+                }
                 let secs = |t: Option<gst::ClockTime>| t.map_or(0.0, |t| t.seconds() as f32);
                 let (p, d) = (secs(pos), secs(dur));
                 this.ui(move |w| {
@@ -307,6 +315,13 @@ impl Backend {
     /// which joins its streaming threads and can wait on the network, so the
     /// drop happens on a blocking worker, outside the lock.
     pub fn close_video(&self) {
+        if !self
+            .shared
+            .playing
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            self.keep_awake(false, false);
+        }
         self.shared
             .video_id
             .store(0, std::sync::atomic::Ordering::SeqCst);

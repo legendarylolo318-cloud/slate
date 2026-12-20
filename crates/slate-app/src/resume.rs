@@ -143,7 +143,7 @@ impl Backend {
         });
     }
 
-    /// Stop (MPRIS, MPD, MCP): the current track stays loaded but is left here.
+    /// Stop (MPRIS, MCP): the current track stays loaded but is left here.
     pub(crate) fn resume_leave_current(&self) {
         let id = self.shared.current_id.load(Ordering::Relaxed);
         let dur = self.shared.duration();

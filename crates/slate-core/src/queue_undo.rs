@@ -7,7 +7,7 @@
 //! interrupt the current track.
 //!
 //! The queue also changes between the user's edits: tracks are played off the front, autoplay
-//! appends radio tracks, party requests are placed. Those changes are not undo steps, and undo
+//! appends radio tracks, agents add some. Those changes are not undo steps, and undo
 //! must not reverse them either (a played track must not come back, a guest's request must not
 //! vanish). So the stack remembers the queue as the last edit left it; before anything else it
 //! compares that with the queue now and carries the difference (entries gone, entries added and
@@ -515,7 +515,7 @@ mod tests {
         u.edit(&mut q, at(t0, 0), |q| {
             q.queue.remove(1);
         }); // [1, 3]
-            // A party request placed after 1, autoplay tracks appended at the end.
+            // A track an agent placed after 1, autoplay tracks appended at the end.
         q.queue.insert(1, t(70));
         q.queue.push(t(80));
         q.queue.push(t(81));

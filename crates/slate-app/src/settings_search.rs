@@ -127,9 +127,8 @@ mod tests {
     #[test]
     fn the_tab_bar_is_read_from_the_page() {
         let tabs = tab_names(SOURCE);
-        assert!(tabs.len() >= 9);
+        assert!(tabs.len() >= 8);
         assert_eq!(tabs[0], "General");
-        assert!(tabs.contains(&"Party".to_string()));
     }
 
     #[test]
@@ -142,11 +141,6 @@ mod tests {
             .find(|e| e.label == "Crossfade")
             .expect("crossfade row");
         assert_eq!(tabs[crossfade.tab], "Playback");
-        let party = idx
-            .iter()
-            .find(|e| e.label == "Listening party")
-            .expect("party row");
-        assert_eq!(tabs[party.tab], "Party");
         assert!(idx.iter().all(|e| e.tab < tabs.len()));
     }
 

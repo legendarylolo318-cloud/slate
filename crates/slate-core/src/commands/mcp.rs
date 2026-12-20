@@ -1,7 +1,6 @@
 use serde::Serialize;
 
 use crate::error::SlateError;
-use crate::mcp::{NowPlayingSnapshot, QueueTrackSnapshot};
 use crate::AppState;
 
 #[derive(Serialize)]
@@ -26,21 +25,6 @@ pub async fn mcp_get_connection_info(state: &AppState) -> Result<McpConnectionIn
             port: None,
         },
     })
-}
-
-pub async fn mcp_publish_state(
-    state: &AppState,
-    now_playing: Option<NowPlayingSnapshot>,
-    queue: Option<Vec<QueueTrackSnapshot>>,
-) -> Result<(), SlateError> {
-    let mut s = state.mcp_state.write().await;
-    if let Some(np) = now_playing {
-        s.now_playing = Some(np);
-    }
-    if let Some(q) = queue {
-        s.queue = q;
-    }
-    Ok(())
 }
 
 pub async fn mcp_set_enabled(
@@ -75,7 +59,12 @@ pub async fn mcp_set_enabled(
     }
     // Persist only after the server matches — a failed enable must not
     // stick across launches.
-    state.save_settings(&settings)?;
+    {
+        let mut saved = state.edit_settings()?;
+        saved.mcp_enabled = settings.mcp_enabled;
+        saved.mcp_token = settings.mcp_token;
+        saved.save()?;
+    }
 
     mcp_get_connection_info(state).await
 }
@@ -119,7 +108,11 @@ pub async fn mcp_regenerate_token(
             }
         }
     }
-    state.save_settings(&settings)?;
+    {
+        let mut saved = state.edit_settings()?;
+        saved.mcp_token = settings.mcp_token;
+        saved.save()?;
+    }
 
     mcp_get_connection_info(state).await
 }
@@ -163,31 +156,31 @@ fn push_policy(state: &AppState, s: &crate::Settings) {
 
 /// `which`: "read-only" | "ask-destructive" | "agent-dj".
 pub fn mcp_set_option(state: &AppState, which: &str, on: bool) -> Result<(), SlateError> {
-    let mut s = state.load_settings().unwrap_or_default();
+    let mut s = state.edit_settings()?;
     match which {
         "read-only" => s.mcp_read_only = on,
         "ask-destructive" => s.mcp_ask_destructive = on,
         "agent-dj" => s.mcp_agent_dj = on,
         _ => return Ok(()),
     }
-    state.save_settings(&s)?;
+    let s = s.save()?;
     push_policy(state, &s);
     Ok(())
 }
 
 /// A fresh bearer token (replaces any existing one); returns it.
 pub fn mcp_generate_bearer(state: &AppState) -> Result<String, SlateError> {
-    let mut s = state.load_settings().unwrap_or_default();
+    let mut s = state.edit_settings()?;
     s.mcp_bearer = policy::generate_token();
-    state.save_settings(&s)?;
+    let s = s.save()?;
     push_policy(state, &s);
     Ok(s.mcp_bearer)
 }
 
 pub fn mcp_clear_bearer(state: &AppState) -> Result<(), SlateError> {
-    let mut s = state.load_settings().unwrap_or_default();
+    let mut s = state.edit_settings()?;
     s.mcp_bearer.clear();
-    state.save_settings(&s)?;
+    let s = s.save()?;
     push_policy(state, &s);
     Ok(())
 }

@@ -389,7 +389,7 @@ struct PcmFormat {
 // 2a `about-to-finish` machinery) were removed in 2b-A1.
 
 /// 2b-A2: the prerolled next-track branch. Built on the attach executor thread
-/// and stored in the shared `Arc<Mutex<Option<NextBinState>>>` that the worker
+/// and stored in the shared `Arc<Mutex<NextSlot>>` that the worker
 /// (dedup/replace/gating), the executor (attach/detach), and the notify
 /// handler (2b-A3 advance) all read.
 struct NextBinState {
@@ -411,6 +411,33 @@ struct NextBinState {
     peak_amplitude: f64,
 }
 
+/// The slot for the prerolled next track. Taking from it also cancels a preroll still in
+/// flight: that one would otherwise be armed afterwards, and play although the queue moved on.
+#[derive(Default)]
+struct NextSlot {
+    state: Option<NextBinState>,
+    ticket: u64,
+}
+
+impl NextSlot {
+    fn take(&mut self) -> Option<NextBinState> {
+        self.ticket += 1;
+        self.state.take()
+    }
+
+    fn as_ref(&self) -> Option<&NextBinState> {
+        self.state.as_ref()
+    }
+
+    fn as_mut(&mut self) -> Option<&mut NextBinState> {
+        self.state.as_mut()
+    }
+
+    fn is_some(&self) -> bool {
+        self.state.is_some()
+    }
+}
+
 /// Jobs for the serialized attach/detach executor thread (C3). Pad-slot
 /// operations on `concat` must never race, so they are all funneled through
 /// this single thread's mpsc. The worker dispatches and returns immediately;
@@ -428,6 +455,8 @@ enum AttachJob {
         /// differ: the hook is what actually configures this branch's source,
         /// so a pipeline older than the route would fetch the next track on
         /// the route the user just replaced.
+        /// [`NextSlot::ticket`] when this was asked for; armed only while it still holds.
+        ticket: u64,
         build_generation: u64,
         uri: String,
         is_dash: bool,
@@ -825,6 +854,7 @@ fn attach_next_bin(
     concat: &gst::Element,
     uri: &str,
     is_dash: bool,
+    app_handle: &crate::AppHandle,
 ) -> Result<(gst::Element, gst::Element), String> {
     let udb = make_stream_decodebin(uri, true, Lookahead::Branch)?;
     // No route here: this bin joins a pipeline whose `watch_pipeline_sources`
@@ -840,6 +870,11 @@ fn attach_next_bin(
     if let Err(e) = pipeline.add_many([&udb, &branch_queue]) {
         return Err(format!("Failed to add next bin elements: {e}"));
     }
+    // Off the pipeline's bus until it has prerolled: an error here is reported by the preroll
+    // below, and on the bus it would read as the playing track failing.
+    let buses = [udb.bus(), branch_queue.bus()];
+    udb.set_bus(None::<&gst::Bus>);
+    branch_queue.set_bus(None::<&gst::Bus>);
 
     // Link branch_queue.src → concat sink_1 (sink_0 is taken by the first
     // branch, so this request deterministically gets sink_1).
@@ -914,6 +949,20 @@ fn attach_next_bin(
     let (ret, cur, pend) = udb.state(gst::ClockTime::from_seconds(15));
     log::debug!("[audio] gapless: next bin preroll state ret={ret:?} cur={cur:?} pend={pend:?}");
 
+    // A failed or still pending preroll is a dead branch: armed, concat would switch to it at
+    // the boundary and play silence under the next title. Without it the track simply ends and
+    // the next one is started afresh.
+    if !matches!(
+        ret,
+        Ok(gst::StateChangeSuccess::Success | gst::StateChangeSuccess::NoPreroll)
+    ) {
+        detach_bin(pipeline, concat, &udb, &branch_queue);
+        return Err(format!("next track preroll did not complete ({ret:?})"));
+    }
+    udb.set_bus(buses[0].as_ref());
+    branch_queue.set_bus(buses[1].as_ref());
+    watch_branch_end(uri, &udb, &branch_queue, app_handle.clone());
+
     // Preroll done + pad linked: now safe to promote to PLAYING.
     if let Err(e) = branch_queue.sync_state_with_parent() {
         log::error!("next branch queue sync_state failed: {e}");
@@ -924,6 +973,108 @@ fn attach_next_bin(
     log::debug!("[audio] gapless: attached next bin (is_dash={is_dash})");
 
     Ok((udb, branch_queue))
+}
+
+/// A stream that ends this far short of its own duration did not play out.
+const EARLY_END_MARGIN_SECS: f64 = 5.0;
+
+/// Whether an end of stream at `position_secs` came before the track's end.
+/// An unknown duration never counts: there is nothing to measure against.
+fn ended_early(position_secs: f64, duration_secs: Option<f64>) -> bool {
+    duration_secs.is_some_and(|d| d - position_secs > EARLY_END_MARGIN_SECS)
+}
+
+/// Streams that are not the whole track (30-second previews), by a hash of their URI. What
+/// duration their manifests declare is not known, so they are never measured.
+static PARTIAL_STREAMS: Mutex<std::collections::VecDeque<u64>> =
+    Mutex::new(std::collections::VecDeque::new());
+
+fn stream_key(uri: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    uri.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Marks `uri` as a stream that ends before its track does by design.
+pub fn note_partial_stream(uri: &str) {
+    let mut seen = PARTIAL_STREAMS.lock().unwrap_or_else(|p| p.into_inner());
+    if seen.len() >= 64 {
+        seen.pop_front();
+    }
+    seen.push_back(stream_key(uri));
+}
+
+/// Reports a branch whose stream ends well short of its own duration (`interrupted`), and
+/// holds that end of stream back. A server or proxy that answers a segment request with an
+/// HTTP error makes `dashdemux` post a normal end of stream: let through, concat would end
+/// the track on it or move on to the next one, as if it had played out.
+fn watch_branch_end(
+    uri: &str,
+    udb: &gst::Element,
+    branch_queue: &gst::Element,
+    app_handle: crate::AppHandle,
+) {
+    let partial = PARTIAL_STREAMS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .contains(&stream_key(uri));
+    if partial {
+        return;
+    }
+    let Some(src) = branch_queue.static_pad("src") else {
+        return;
+    };
+    // End of the last buffer through since the last flush.
+    const NONE: u64 = u64::MAX;
+    let last_end = Arc::new(AtomicU64::new(NONE));
+    let seen = Arc::clone(&last_end);
+    src.add_probe(gst::PadProbeType::BUFFER, move |_pad, info| {
+        let end = info
+            .buffer()
+            .and_then(|b| Some(b.pts()? + b.duration().unwrap_or_default()));
+        if let Some(end) = end {
+            seen.store(end.nseconds(), Ordering::Relaxed);
+        }
+        gst::PadProbeReturn::Ok
+    });
+    let udb = udb.downgrade();
+    src.add_probe(
+        gst::PadProbeType::EVENT_DOWNSTREAM | gst::PadProbeType::EVENT_FLUSH,
+        move |pad, info| {
+            match info.event().map(|e| e.view()) {
+                // Nothing has come through since a seek: no position to judge by.
+                Some(gst::EventView::FlushStop(..)) => last_end.store(NONE, Ordering::Relaxed),
+                Some(gst::EventView::Eos(..)) => {
+                    let end = last_end.load(Ordering::Relaxed);
+                    let end = (end != NONE).then(|| gst::ClockTime::from_nseconds(end));
+                    // With nothing through since the start or a seek, the stream stopped
+                    // where its segment begins.
+                    let position = pad
+                        .sticky_event::<gst::event::Segment>(0)
+                        .and_then(|e| {
+                            let seg = e.segment().downcast_ref::<gst::ClockTime>()?;
+                            seg.to_stream_time(end.or(seg.start())?)
+                        })
+                        .or(end)
+                        .map(|t| t.nseconds() as f64 / 1e9);
+                    let duration = udb
+                        .upgrade()
+                        .and_then(|udb| udb.query_duration::<gst::ClockTime>())
+                        .map(|d| d.nseconds() as f64 / 1e9);
+                    if position.is_some_and(|p| ended_early(p, duration)) {
+                        log::error!("[audio] stream ended early at {position:?}s of {duration:?}s");
+                        app_handle
+                            .emit("audio-error", serde_json::json!({ "kind": "interrupted" }))
+                            .ok();
+                        return gst::PadProbeReturn::Drop;
+                    }
+                }
+                _ => {}
+            }
+            gst::PadProbeReturn::Ok
+        },
+    );
 }
 
 /// 2b-A2: tear down a next-track branch on the executor thread.
@@ -938,6 +1089,9 @@ fn detach_bin(
     bin: &gst::Element,
     branch_queue: &gst::Element,
 ) {
+    // Unlinking makes the branch post not-linked errors, which are not the playing track's.
+    bin.set_bus(None::<&gst::Bus>);
+    branch_queue.set_bus(None::<&gst::Bus>);
     // Order matters. Unlink + release the concat request pad FIRST, BEFORE
     // nulling the bin. The branch queue's src is linked to concat's INACTIVE sink
     // pad, which concat hard-blocks (it only pulls from the active pad). If we
@@ -983,15 +1137,17 @@ fn detach_bin(
 /// executor / notify handler (2b-A3) all read.
 fn run_attach_executor(
     job_rx: mpsc::Receiver<AttachJob>,
-    next_bin: Arc<Mutex<Option<NextBinState>>>,
+    next_bin: Arc<Mutex<NextSlot>>,
     audio_proxy: Arc<Mutex<AudioProxy>>,
     route_generation: Arc<AtomicU64>,
+    app_handle: crate::AppHandle,
 ) {
     for job in job_rx {
         match job {
             AttachJob::Attach {
                 pipeline,
                 concat,
+                ticket,
                 build_generation,
                 uri,
                 is_dash,
@@ -1029,13 +1185,10 @@ fn run_attach_executor(
                 if let Err(blocked) = route {
                     // A branch we may not proxy is a branch we must not preroll.
                     log::warn!("[proxy] refusing to preroll next track: {}", blocked.cause);
-                    if let Ok(mut guard) = next_bin.lock() {
-                        *guard = None;
-                    }
                     continue;
                 }
 
-                match attach_next_bin(&pipeline, &concat, &uri, is_dash) {
+                match attach_next_bin(&pipeline, &concat, &uri, is_dash, &app_handle) {
                     Ok((bin, branch_queue)) => {
                         // Re-read the generation and store under ONE hold of the
                         // `next_bin` mutex, the same one `SetProxySettings` bumps
@@ -1059,7 +1212,13 @@ fn run_attach_executor(
                             detach_bin(&pipeline, &concat, &bin, &branch_queue);
                             continue;
                         }
-                        *guard = Some(NextBinState {
+                        if guard.ticket != ticket {
+                            drop(guard);
+                            log::debug!("[audio] gapless: {track_id} is no longer next");
+                            detach_bin(&pipeline, &concat, &bin, &branch_queue);
+                            continue;
+                        }
+                        guard.state = Some(NextBinState {
                             bin,
                             branch_queue,
                             uri,
@@ -1074,9 +1233,6 @@ fn run_attach_executor(
                         // Preload failure is non-fatal: leave the slot empty so
                         // the natural track boundary falls back to playNext.
                         log::warn!("[audio] gapless: attach_next_bin failed: {e}");
-                        if let Ok(mut guard) = next_bin.lock() {
-                            *guard = None;
-                        }
                     }
                 }
             }
@@ -2063,7 +2219,7 @@ fn direct_alsa_seek(
     let seek_frames = (position_secs as f64 * sample_rate.load(Ordering::Relaxed) as f64) as u64;
     frames_written.store(seek_frames, Ordering::Relaxed);
     let result = pipeline
-        .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT, pos)
+        .seek_simple(gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE, pos)
         .map_err(|e| format!("Seek failed: {e}"));
     if was_paused {
         paused.store(true, Ordering::Release);
@@ -2326,9 +2482,6 @@ enum AudioCommand {
     /// the prerolled next bin. The worker detaches that bin (gated on
     /// !next_active) without disturbing the currently-playing track.
     HandleNextBinError,
-    ListDevices {
-        reply: Reply<Result<Vec<AudioDevice>, String>>,
-    },
     /// Crossfade: scale this worker's output by `factor` (0..=1) on top of the user volume.
     SetFade {
         factor: f64,
@@ -2580,7 +2733,7 @@ impl AudioPlayer {
             // dispatch; the executor locks only to store/clear after the
             // (off-thread) attach completes. No lock is held across `pipeline.add`
             // / `sync_state_with_parent` / `set_state(Null)` → no deadlock path.
-            let next_bin: Arc<Mutex<Option<NextBinState>>> = Arc::new(Mutex::new(None));
+            let next_bin: Arc<Mutex<NextSlot>> = Arc::default();
             // Set true by 2b-A3's notify handler while concat is switching to the
             // next bin; gates detach/replace (C5) so we never tear down a bin
             // mid-advance. Read by 2b-A3.
@@ -2615,12 +2768,14 @@ impl AudioPlayer {
                 let next_bin_exec = Arc::clone(&next_bin);
                 let audio_proxy_exec = Arc::clone(&audio_proxy);
                 let route_generation_exec = Arc::clone(&route_generation);
+                let app_handle_exec = app_handle.clone();
                 std::thread::spawn(move || {
                     run_attach_executor(
                         attach_rx,
                         next_bin_exec,
                         audio_proxy_exec,
                         route_generation_exec,
+                        app_handle_exec,
                     )
                 });
             }
@@ -2700,7 +2855,7 @@ impl AudioPlayer {
                             // pipeline). Clearing `next_active` releases any in-flight
                             // advance gate, which is correct on a hard re-play.
                             if let Ok(mut g) = next_bin.lock() {
-                                *g = None;
+                                g.take();
                             }
                             next_active.store(false, Ordering::Release);
                             current_branch = None;
@@ -3406,6 +3561,12 @@ impl AudioPlayer {
                                 // 2b-A3: this is the sink_0 branch — the currently
                                 // playing track. On a gapless advance it gets detached
                                 // and replaced by the promoted next branch.
+                                watch_branch_end(
+                                    &uri,
+                                    &uridecodebin,
+                                    &branch_queue,
+                                    app_handle.clone(),
+                                );
                                 current_branch = Some((uridecodebin, branch_queue));
                             }
 
@@ -3441,7 +3602,7 @@ impl AudioPlayer {
                                         pipeline.state(gst::ClockTime::from_seconds(10));
                                     log::debug!("[audio] resume: preroll {ret:?} {cur:?} {pend:?}");
                                     if let Err(e) = pipeline.seek_simple(
-                                        gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
+                                        gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
                                         pos,
                                     ) {
                                         log::warn!(
@@ -3568,7 +3729,7 @@ impl AudioPlayer {
                         // null the gapless slots (no executor detach — moot, and it
                         // would race the impending set_state(Null)).
                         if let Ok(mut g) = next_bin.lock() {
-                            *g = None;
+                            g.take();
                         }
                         next_active.store(false, Ordering::Release);
                         current_branch = None;
@@ -3682,7 +3843,7 @@ impl AudioPlayer {
                         // 2b-A3 (detach matrix): a flush seek must NOT detach the
                         // prerolled next branch. Empirically verified on GStreamer
                         // 1.24.2 (python-gi, concat + dual uridecodebin→queue): a
-                        // `seek_simple(FLUSH|KEY_UNIT)` on the pipeline forwards the
+                        // `seek_simple(FLUSH|ACCURATE)` on the pipeline forwards the
                         // FLUSH_START/FLUSH_STOP + new SEGMENT only to concat's ACTIVE
                         // sink pad (sink_0). The inactive prerolled branch on sink_1
                         // sees ZERO flush events, stays linked + PLAYING, and concat
@@ -3699,7 +3860,7 @@ impl AudioPlayer {
                                 );
                                 pipeline
                                     .seek_simple(
-                                        gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
+                                        gst::SeekFlags::FLUSH | gst::SeekFlags::ACCURATE,
                                         pos,
                                     )
                                     .map_err(|e| format!("Seek failed: {e}"))
@@ -4326,6 +4487,7 @@ impl AudioPlayer {
                             "[gapless-diag] SetNextTrack: dispatching ATTACH for track {track_id}"
                         );
                         let _ = attach_tx.send(AttachJob::Attach {
+                            ticket: next_bin.lock_safe().ticket,
                             pipeline,
                             concat,
                             build_generation: pipeline_route_generation,
@@ -4482,11 +4644,6 @@ impl AudioPlayer {
                                 });
                             }
                         }
-                    }
-
-                    AudioCommand::ListDevices { reply } => {
-                        let result = list_alsa_devices_inner();
-                        reply.send(result).ok();
                     }
                 }
             }
@@ -4693,9 +4850,6 @@ impl AudioPlayer {
     }
     pub fn clear_next_track(&self) -> Result<(), String> {
         self.post_cmd(|reply| AudioCommand::ClearNextTrack { reply })
-    }
-    pub fn list_devices(&self) -> Result<Vec<AudioDevice>, String> {
-        self.send_cmd(|reply| AudioCommand::ListDevices { reply })
     }
 
     pub fn snapshot_decoded_caps(&self) -> Option<crate::pipeline_probe::PadCaps> {
@@ -6136,6 +6290,82 @@ mod proxy_source_tests {
         );
     }
 
+    fn write_tone(path: &std::path::Path, buffers: u32) {
+        let p = gst::parse::launch(&format!(
+            "audiotestsrc num-buffers={buffers} samplesperbuffer=4410 ! \
+             audio/x-raw,rate=44100,channels=2 ! wavenc ! filesink location={}",
+            path.display().to_string().replace('\\', "/")
+        ))
+        .expect("tone pipeline")
+        .downcast::<gst::Pipeline>()
+        .expect("pipeline");
+        p.set_state(gst::State::Playing).expect("play");
+        let _ = p.bus().expect("bus").timed_pop_filtered(
+            gst::ClockTime::from_seconds(10),
+            &[gst::MessageType::Eos, gst::MessageType::Error],
+        );
+        p.set_state(gst::State::Null).expect("null");
+    }
+
+    /// Plays `buffers` tenths of a second through a watched branch whose source says it is
+    /// `claimed` tenths long. Returns the error kinds reported and whether the end got through.
+    fn watched_branch(buffers: u32, claimed: u32) -> (Vec<String>, bool) {
+        struct Kinds(Mutex<Vec<String>>);
+        impl crate::events::EventSink for Kinds {
+            fn emit(&self, event: &str, payload: serde_json::Value) {
+                self.0.lock().unwrap().push(format!(
+                    "{event}:{}",
+                    payload["kind"].as_str().unwrap_or("")
+                ));
+            }
+        }
+        let _ = gst::init();
+        let dir = tempfile::tempdir().expect("dir");
+        let wav = dir.path().join("claimed.wav");
+        write_tone(&wav, claimed);
+        let source = gst::parse::launch(&format!(
+            "filesrc location={} ! wavparse ! fakesink",
+            wav.display().to_string().replace('\\', "/")
+        ))
+        .expect("source");
+        source.set_state(gst::State::Paused).expect("paused");
+        let _ = source.state(gst::ClockTime::from_seconds(5));
+
+        let p = gst::parse::launch(&format!(
+            "audiotestsrc num-buffers={buffers} samplesperbuffer=4410 ! \
+             audio/x-raw,rate=44100,channels=2 ! queue name=q ! fakesink"
+        ))
+        .expect("branch")
+        .downcast::<gst::Pipeline>()
+        .expect("pipeline");
+        let kinds = Arc::new(Kinds(Mutex::new(Vec::new())));
+        watch_branch_end(
+            "test:watched",
+            &source,
+            &p.by_name("q").expect("queue"),
+            crate::AppHandle::new(crate::events::Events::new(kinds.clone())),
+        );
+        p.set_state(gst::State::Playing).expect("play");
+        let ended = p
+            .bus()
+            .expect("bus")
+            .timed_pop_filtered(gst::ClockTime::from_seconds(2), &[gst::MessageType::Eos])
+            .is_some();
+        p.set_state(gst::State::Null).expect("null");
+        source.set_state(gst::State::Null).expect("null");
+        let kinds = kinds.0.lock().unwrap().clone();
+        (kinds, ended)
+    }
+
+    #[test]
+    fn a_stream_that_breaks_off_is_reported_and_does_not_end_the_track() {
+        assert_eq!(
+            watched_branch(20, 200),
+            (vec!["audio-error:interrupted".to_string()], false)
+        );
+        assert_eq!(watched_branch(20, 20), (vec![], true));
+    }
+
     #[test]
     fn a_stale_pipeline_is_refused_before_the_next_branch_is_prerolled() {
         let _ = gst::init();
@@ -6151,7 +6381,7 @@ mod proxy_source_tests {
         let pipeline = gst::Pipeline::new();
         pipeline.add(&concat).expect("pipeline accepts concat");
 
-        let next_bin: Arc<Mutex<Option<NextBinState>>> = Arc::new(Mutex::new(None));
+        let next_bin: Arc<Mutex<NextSlot>> = Arc::default();
         let audio_proxy = Arc::new(Mutex::new(AudioProxy::new(
             crate::ProxySettings::default(),
             HostCaps::assume_all_present(),
@@ -6162,18 +6392,27 @@ mod proxy_source_tests {
             let next_bin = Arc::clone(&next_bin);
             let route_generation = Arc::clone(&route_generation);
             std::thread::spawn(move || {
-                run_attach_executor(rx, next_bin, audio_proxy, route_generation)
+                run_attach_executor(
+                    rx,
+                    next_bin,
+                    audio_proxy,
+                    route_generation,
+                    crate::AppHandle::new(crate::events::Events::null()),
+                )
             })
         };
 
-        // A file that does not exist: nothing is fetched, and the preroll
-        // failing changes nothing here — `attach_next_bin` reports Ok once the
-        // branch is linked into the pipeline.
-        let job = |build_generation: u64, track_id: u64| AttachJob::Attach {
+        let dir = tempfile::tempdir().expect("dir");
+        let wav = dir.path().join("tone.wav");
+        write_tone(&wav, 20);
+        let uri = gst::glib::filename_to_uri(&wav, None).expect("uri");
+        let job = |build_generation: u64, track_id: u64, uri: &str| AttachJob::Attach {
+            // Job 4 was replaced before it ran.
+            ticket: u64::from(track_id == 4) * 9,
             pipeline: pipeline.clone(),
             concat: concat.clone(),
             build_generation,
-            uri: "file:///nonexistent/slate-gapless-guard.flac".into(),
+            uri: uri.into(),
             is_dash: false,
             track_id,
             qid: track_id.to_string(),
@@ -6185,8 +6424,14 @@ mod proxy_source_tests {
         // The first job carries the current generation and must attach. Without
         // it a refusal proves nothing: a branch that could not be built here at
         // all would leave the same empty pipeline behind.
-        tx.send(job(7, 1)).expect("the executor is running");
-        tx.send(job(6, 2)).expect("the executor is running");
+        tx.send(job(7, 1, &uri)).expect("the executor is running");
+        tx.send(job(6, 2, &uri)).expect("the executor is running");
+        // One that cannot be played is taken out again instead of armed: concat would switch
+        // to it and play silence under the next title.
+        let missing = "file:///nonexistent/slate-gapless-guard.flac";
+        tx.send(job(7, 4, &uri)).expect("the executor is running");
+        tx.send(job(7, 3, missing))
+            .expect("the executor is running");
         drop(tx);
         executor
             .join()
@@ -6616,5 +6861,12 @@ mod proxy_source_tests {
             d.abs() < 1.0,
             "a narrow band at 100 Hz does not move 1 kHz: {d} dB"
         );
+    }
+
+    #[test]
+    fn only_a_stream_well_short_of_its_length_ended_early() {
+        assert!(ended_early(60.0, Some(240.0)));
+        assert!(!ended_early(239.2, Some(240.0)));
+        assert!(!ended_early(60.0, None));
     }
 }

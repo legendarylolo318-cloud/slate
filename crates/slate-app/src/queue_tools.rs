@@ -40,7 +40,6 @@ impl Backend {
         match action {
             "save-playlist" => self.save_queue_as_playlist(),
             "snapshots" => self.open_snapshots(),
-            "copy-link" => self.copy_queue_link(),
             "stop-after" => self.toggle_stop_after(),
             "fill-custom" => self.ui(|w| {
                 w.set_dialog_text("".into());

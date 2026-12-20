@@ -128,6 +128,9 @@ pub async fn resolve_play_uri(
         // BTS: direct URL.
         stream_info.url.clone()
     };
+    if stream_info.asset_presentation.as_deref() == Some("PREVIEW") {
+        crate::audio::note_partial_stream(&uri);
+    }
 
     // Select replay gain + peak based on playback context (album vs mixed queue)
     let (selected_rg, selected_peak) = if use_track_gain {
@@ -201,6 +204,16 @@ pub async fn play_tidal_track(
     track_id: u64,
     use_track_gain: bool,
 ) -> Result<StreamInfo, SlateError> {
+    play_tidal_track_at(state, track_id, use_track_gain, None).await
+}
+
+/// [`play_tidal_track`] from `start_secs` into the track.
+pub async fn play_tidal_track_at(
+    state: &AppState,
+    track_id: u64,
+    use_track_gain: bool,
+    start_secs: Option<f32>,
+) -> Result<StreamInfo, SlateError> {
     let (stream_info, uri, norm_gain, rg, peak, is_dash) =
         resolve_play_uri(state, track_id, use_track_gain).await?;
 
@@ -228,16 +241,16 @@ pub async fn play_tidal_track(
     let player = state.audio_player.clone();
     tokio::task::spawn_blocking(move || {
         player.set_normalization_gain(norm_gain)?;
-        player.play_url(&uri, None)
+        player.play_url(&uri, start_secs)
     })
     .await
     .map_err(|e| SlateError::Audio(e.to_string()))?
     .map_err(SlateError::Audio)?;
 
     // Save last played track
-    if let Some(mut settings) = state.load_settings() {
+    if let Ok(mut settings) = state.edit_settings() {
         settings.last_track_id = Some(track_id);
-        state.save_settings(&settings).ok();
+        settings.save().ok();
     }
 
     Ok(stream_info)
@@ -270,20 +283,6 @@ pub fn clear_next_track(state: &AppState) -> Result<(), SlateError> {
         .audio_player
         .clear_next_track()
         .map_err(SlateError::Audio)
-}
-
-/// Pure resolver: returns `StreamInfo` WITHOUT arming the gapless slot or
-/// starting playback. Used by the frontend's rare track-advanced stash-miss
-/// recovery to adopt an already-playing track. Must NOT call
-/// `audio_player.set_next_track` / `play_url`.
-pub async fn get_stream_info(
-    state: &AppState,
-    track_id: u64,
-    use_track_gain: bool,
-) -> Result<StreamInfo, SlateError> {
-    let (info, _uri, _gain, _rg, _peak, _is_dash) =
-        resolve_play_uri(state, track_id, use_track_gain).await?;
-    Ok(info)
 }
 
 /// Resolve a music video's HLS master playlist URL. Pure resolver — video
@@ -347,9 +346,9 @@ pub fn set_volume(state: &AppState, level: f32) -> Result<(), SlateError> {
     });
 
     // Save volume to settings
-    if let Some(mut settings) = state.load_settings() {
+    if let Ok(mut settings) = state.edit_settings() {
         settings.volume = level;
-        state.save_settings(&settings).ok();
+        settings.save().ok();
     }
 
     Ok(())
@@ -380,14 +379,6 @@ pub async fn seek_track(state: &AppState, position_secs: f32) -> Result<(), Slat
     state.tidal_reporter.on_seek().await;
     state.scrobble_manager.on_seek().await;
     result
-}
-
-pub async fn is_track_finished(state: &AppState) -> Result<bool, SlateError> {
-    let player = state.audio_player.clone();
-    tokio::task::spawn_blocking(move || player.is_finished())
-        .await
-        .map_err(|e| SlateError::Audio(e.to_string()))?
-        .map_err(SlateError::Audio)
 }
 
 pub fn save_playback_queue(state: &AppState, snapshot_json: String) -> Result<(), SlateError> {
@@ -494,14 +485,6 @@ pub fn update_mpris_shuffle(state: &AppState, enabled: bool) -> Result<(), Slate
     state
         .media
         .send(crate::media::MediaCommand::SetShuffle { enabled });
-    Ok(())
-}
-
-#[allow(unused_variables)]
-pub fn update_mpris_fullscreen(state: &AppState, fullscreen: bool) -> Result<(), SlateError> {
-    state
-        .media
-        .send(crate::media::MediaCommand::SetFullscreen { fullscreen });
     Ok(())
 }
 

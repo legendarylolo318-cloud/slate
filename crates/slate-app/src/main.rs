@@ -7,7 +7,6 @@
 )]
 
 mod agent;
-mod alarm;
 mod backend;
 mod bootstrap;
 mod bulk;
@@ -31,7 +30,6 @@ mod favorites;
 mod filter;
 mod images;
 mod imgcache;
-mod import;
 mod ipc;
 mod keys;
 mod library;
@@ -39,28 +37,20 @@ mod lyrics_full;
 mod mini;
 mod models;
 mod motion;
-mod mpd_host;
 mod pages;
 mod panels;
-#[cfg(feature = "party")]
-mod party_set;
-#[cfg_attr(not(feature = "party"), path = "party_off.rs")]
-mod party_ui;
 mod personal_data;
 mod pkce;
 mod platform;
 mod profile;
 mod quality;
-mod queue_link;
 mod queue_tools;
 mod remote;
 mod resume;
 mod selection_ui;
 mod selftest;
-mod service_import;
 mod settings;
 mod settings_search;
-mod share_card;
 mod signal;
 mod smart;
 mod sort;

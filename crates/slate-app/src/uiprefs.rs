@@ -62,9 +62,6 @@ pub struct UiPrefs {
     /// Reduce motion: 0 off (default), 1 on, 2 follow the system setting.
     #[serde(default)]
     pub reduce_motion: u8,
-    /// A wake-up alarm is set, so start-up reads it (off: nothing is read or armed).
-    #[serde(default)]
-    pub alarm_armed: bool,
     /// Remember volume and equalizer per output device (off by default; see `device_memory`).
     #[serde(default)]
     pub device_memory: bool,
@@ -92,35 +89,6 @@ pub struct UiPrefs {
     /// "Suggested tracks under playlists": index into `suggest::COUNTS` (Off, 5, 10, 20).
     #[serde(default = "default_suggest")]
     pub suggest_index: usize,
-    /// Self-hosted `iroh-relay` for listening parties (empty = the default relays).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub party_relay: String,
-    /// Your name as a party guest (empty = "Guest").
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub party_name: String,
-    /// Host: "approval" (default), "auto" or "off" (`party::requests::RequestMode`).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub party_mode: String,
-    /// Host: where approved requests go: "next", "end" or "fair" (default).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub party_placement: String,
-    /// Host: requests one guest may have waiting (0 = the default, 3).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub party_cap: usize,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub party_no_explicit: bool,
-    /// Share card theme: "dark" (default, written as empty), "light", "album" or "minimal".
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub share_theme: String,
-    /// Host: requests one guest may make in the whole party (0 = no limit).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub party_limit: usize,
-    /// Host: the host's own picks play before guests' requests.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub party_host_first: bool,
-    /// Host: share of guests that makes a vote skip pass (0 = vote skip off).
-    #[serde(default, skip_serializing_if = "is_zero_u8")]
-    pub party_vote: u8,
     /// Quality chip per page type (loved / playlist / album / mix): 1 Lossless, 2 Hi-Res, 3 Atmos.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub quality_filters: std::collections::BTreeMap<String, i32>,
@@ -150,7 +118,6 @@ impl Default for UiPrefs {
             start_half_volume: true,
             device_memory: false,
             reduce_motion: 0,
-            alarm_armed: false,
             remember_window: true,
             check_updates: true,
             last_update_check: 0,
@@ -159,27 +126,9 @@ impl Default for UiPrefs {
             keymap: Default::default(),
             quality_filters: Default::default(),
             suggest_index: 2,
-            party_relay: String::new(),
-            party_name: String::new(),
-            party_mode: String::new(),
-            party_placement: String::new(),
-            party_cap: 0,
-            party_no_explicit: false,
-            share_theme: String::new(),
-            party_limit: 0,
-            party_host_first: false,
-            party_vote: 0,
             sorts: Default::default(),
         }
     }
-}
-
-fn is_zero(n: &usize) -> bool {
-    *n == 0
-}
-
-fn is_zero_u8(n: &u8) -> bool {
-    *n == 0
 }
 
 fn path() -> Option<PathBuf> {

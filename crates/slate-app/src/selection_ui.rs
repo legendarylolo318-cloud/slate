@@ -1,7 +1,7 @@
 //! Multi-select in track lists: Ctrl-click toggles, Shift-click selects a range, Ctrl+A
 //! selects all, Esc clears. The selection lives in the list model (`models::LazyTracks`);
-//! this turns the clicks into it and the menu's bulk actions into queue, playlist and
-//! party calls.
+//! this turns the clicks into it and the menu's bulk actions into queue and playlist
+//! calls.
 
 use slate_core::commands::library as lib_cmds;
 use slate_core::playlist_tools;
@@ -47,10 +47,6 @@ pub(crate) fn refresh_queue_selection(
     }
     w.set_queue_selection(i32::try_from(sel.len()).unwrap_or(i32::MAX));
 }
-
-/// Most tracks sent to the party in one go: the host takes three requests a minute from a
-/// guest, so more would only be turned down.
-const SUGGEST_AT_ONCE: usize = 3;
 
 impl Backend {
     /// A Ctrl / Shift click on shown row `row`.
@@ -143,16 +139,6 @@ impl Backend {
                     let tracks: Vec<Track> = picked.into_iter().map(|(_, t)| t).collect();
                     this.tags_open_dialog(&tracks);
                 }
-                "sel-suggest" => {
-                    for (_, t) in picked.iter().take(SUGGEST_AT_ONCE) {
-                        this.party_suggest(t.id);
-                    }
-                    if n > SUGGEST_AT_ONCE {
-                        this.notify(&format!(
-                            "Sent {SUGGEST_AT_ONCE} of {n}: the host takes {SUGGEST_AT_ONCE} requests a minute"
-                        ));
-                    }
-                }
                 _ => {}
             }
         });
@@ -227,16 +213,6 @@ impl Backend {
                         format!("{n} tracks will play next")
                     });
                     this.select_clear();
-                }
-                "sel-suggest" => {
-                    for (_, t) in picked.iter().take(SUGGEST_AT_ONCE) {
-                        this.party_suggest(t.id);
-                    }
-                    if n > SUGGEST_AT_ONCE {
-                        this.notify(&format!(
-                            "Sent {SUGGEST_AT_ONCE} of {n}: the host takes {SUGGEST_AT_ONCE} requests a minute"
-                        ));
-                    }
                 }
                 "sel-remove" => {
                     let rows: Vec<usize> = picked.into_iter().map(|(i, _)| i).collect();

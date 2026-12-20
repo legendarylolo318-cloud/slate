@@ -769,103 +769,6 @@ pub fn parse_feed_body(body: &str) -> Result<FeedResponse, serde_json::Error> {
 // These structs document the v2 MIX shape. Not yet consumed by backend code
 // (home feed items pass through as raw Value), but available for future typed parsing.
 
-#[allow(dead_code)]
-#[derive(Debug, Serialize, Deserialize, Clone)]
-pub struct MixTextInfo {
-    #[serde(default)]
-    pub color: Option<String>,
-    pub text: String,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct MixImage {
-    #[serde(default)]
-    pub size: Option<String>,
-    #[serde(default)]
-    pub width: Option<u32>,
-    #[serde(default)]
-    pub height: Option<u32>,
-    pub url: String,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct MixImageRef {
-    #[serde(default)]
-    pub image_uuid: Option<String>,
-    #[serde(default)]
-    pub vibrant_color: Option<String>,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct MixArtistRef {
-    #[serde(default)]
-    pub artist_id: Option<u64>,
-    #[serde(default)]
-    pub artist_name: Option<String>,
-    #[serde(default)]
-    pub artist_image: Option<MixImageRef>,
-}
-
-#[allow(dead_code)]
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct MixTrackRef {
-    #[serde(default)]
-    pub track_id: Option<u64>,
-    #[serde(default)]
-    pub track_title: Option<String>,
-    #[serde(default)]
-    pub track_group: Option<String>,
-    #[serde(default)]
-    pub track_image: Option<MixImageRef>,
-}
-
-/// v2 home feed MIX entity — completely unique shape from other Tidal entities.
-/// Returned in home/feed sections with type "MIX".
-#[allow(dead_code)]
-#[derive(Debug, Serialize, Deserialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct TidalMix {
-    pub id: String,
-    /// "TRACK_MIX" | "ARTIST_MIX" | "HISTORY_ALLTIME_MIX" | "HISTORY_MONTHLY_MIX" | "HISTORY_YEARLY_MIX"
-    #[serde(default, rename = "type")]
-    pub mix_type: Option<String>,
-    #[serde(default)]
-    pub title_text_info: Option<MixTextInfo>,
-    #[serde(default)]
-    pub subtitle_text_info: Option<MixTextInfo>,
-    #[serde(default)]
-    pub short_subtitle_text_info: Option<MixTextInfo>,
-    #[serde(default)]
-    pub description: Option<MixTextInfo>,
-    #[serde(default)]
-    pub mix_images: Option<Vec<MixImage>>,
-    #[serde(default)]
-    pub detail_mix_images: Option<Vec<MixImage>>,
-    #[serde(default)]
-    pub artist: Option<MixArtistRef>,
-    #[serde(default)]
-    pub track: Option<MixTrackRef>,
-    #[serde(default)]
-    pub content_behavior: Option<String>,
-    #[serde(default)]
-    pub country_code: Option<String>,
-    #[serde(default)]
-    pub is_stable_id: Option<bool>,
-    #[serde(default)]
-    pub sort_type: Option<String>,
-    #[serde(default)]
-    pub updated: Option<u64>,
-    #[serde(default)]
-    pub artifact_id_type: Option<String>,
-}
-
 // ==================== v2 Favorite Mixes types ====================
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1430,12 +1333,6 @@ fn in_background() -> bool {
 }
 
 static REQUEST_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// TIDAL API requests sent so far; the debug log numbers each one so a page's
-/// request count is the difference between two page markers.
-pub fn request_count() -> u64 {
-    REQUEST_COUNT.load(std::sync::atomic::Ordering::Relaxed)
-}
 
 fn log_request(method: Option<&str>, resp: &reqwest::Response) {
     let n = REQUEST_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -4304,6 +4201,8 @@ impl TidalClient {
             track_replay_gain: Option<f64>,
             #[serde(default)]
             track_peak_amplitude: Option<f64>,
+            #[serde(default)]
+            asset_presentation: Option<String>,
         }
 
         let data = serde_json::from_str::<PlaybackInfo>(&body)
@@ -4365,7 +4264,7 @@ impl TidalClient {
                 sample_rate: data.sample_rate,
                 audio_quality: data.audio_quality.clone(),
                 audio_mode: None,
-                asset_presentation: None,
+                asset_presentation: data.asset_presentation.clone(),
                 manifest: Some(manifest_str),
                 manifest_mime_type: None,
                 manifest_hash: None,
@@ -4409,7 +4308,7 @@ impl TidalClient {
             sample_rate: data.sample_rate,
             audio_quality: data.audio_quality.clone(),
             audio_mode: None,
-            asset_presentation: None,
+            asset_presentation: data.asset_presentation.clone(),
             manifest: None,
             manifest_mime_type: None,
             manifest_hash: None,
@@ -6114,9 +6013,32 @@ impl TidalClient {
                 .await?
         };
 
-        let json: Value =
+        let mut json: Value =
             serde_json::from_str(&body).map_err(|e| SlateError::Parse(e.to_string()))?;
+        // Some v2 view-alls (Spotlighted Uploads) list nothing unless asked for a page size.
+        if is_v2 && path.contains("/view-all") && Self::has_no_items(&json) {
+            let body = self
+                .api_get_body(
+                    &path,
+                    &[
+                        ("countryCode", &cc),
+                        ("locale", "en_US"),
+                        ("deviceType", "BROWSER"),
+                        ("platform", "WEB"),
+                        ("limit", "50"),
+                        ("offset", "0"),
+                    ],
+                )
+                .await?;
+            json = serde_json::from_str(&body).map_err(|e| SlateError::Parse(e.to_string()))?;
+        }
         Self::parse_page_response(&json)
+    }
+
+    fn has_no_items(json: &Value) -> bool {
+        json.get("items")
+            .and_then(|i| i.as_array())
+            .is_some_and(|i| i.is_empty())
     }
 
     /// Resolve the user's artistId from `/v1/users/{id}`. Returns `Ok(None)`
@@ -8129,5 +8051,19 @@ mod credit_tests {
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].credit_type, "Producer");
         assert_eq!(back[0].contributors[0].name, "A");
+    }
+}
+
+#[cfg(test)]
+mod view_all_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_empty_items_list_counts_as_empty() {
+        assert!(TidalClient::has_no_items(&serde_json::json!({"items": []})));
+        assert!(!TidalClient::has_no_items(
+            &serde_json::json!({"items": [{}]})
+        ));
+        assert!(!TidalClient::has_no_items(&serde_json::json!({"rows": []})));
     }
 }

@@ -1,5 +1,5 @@
 import { Theme, Metrics, Motion } from "theme.slint";
-import { TrackRow, PlaylistEntry, PartyState } from "types.slint";
+import { TrackRow, PlaylistEntry } from "types.slint";
 import { ListView } from "std-widgets.slint";
 import { Button, Segmented, QualityBadges, TextField, IconButton } from "widgets.slint";
 import { Dnd } from "dnd.slint";
@@ -375,7 +375,9 @@ component Row inherits Rectangle {
     height: 48px;
     border-radius: 6px;
     opacity: root.item.blocked ? 0.45 : 1.0;
-    background: root.item.selected ? Theme.accent.with-alpha(0.22) : (ta.has-hover ? Theme.surface : transparent);
+    background: root.item.selected ? Theme.accent.with-alpha(0.22) : (root.hovered ? Theme.surface : transparent);
+    // The heart has its own touch area, which takes the hover from the row.
+    property <bool> hovered: ta.has-hover || heart.has-hover;
 
     DragArea {
         data: Dnd.make((root.suggestion ? "sugg:" : "row:") + root.index);
@@ -409,7 +411,6 @@ component Row inherits Rectangle {
             if root.multi: MenuItem { title: "Add " + root.selected-count + " tracks to queue"; activated => { root.action("sel-queue"); } }
             if root.multi: MenuItem { title: "Play " + root.selected-count + " tracks next"; activated => { root.action("sel-next"); } }
             if root.multi: MenuItem { title: "Add " + root.selected-count + " tracks to playlist…"; activated => { root.action("sel-playlist"); } }
-            if root.multi && PartyState.can-suggest: MenuItem { title: "Suggest to party"; activated => { root.action("sel-suggest"); } }
             if root.multi && root.can-remove: MenuItem { title: "Remove " + root.selected-count + " tracks from this playlist"; activated => { root.action("sel-remove"); } }
             if root.multi: MenuItem { title: "Tags… (" + root.selected-count + " tracks)"; activated => { root.action("sel-tags"); } }
             if root.multi: MenuItem { title: "Clear selection"; activated => { root.action("sel-clear"); } }
@@ -423,17 +424,8 @@ component Row inherits Rectangle {
             if !root.multi: MenuItem { title: "Go to artist"; activated => { root.action("artist"); } }
             if !root.multi: MenuItem { title: "Other versions…"; activated => { root.action("versions"); } }
             if !root.multi: MenuItem { title: "Credits"; activated => { root.action("credits"); } }
-            if !root.multi && PartyState.can-suggest: MenuItem { title: "Suggest to party"; activated => { root.action("suggest"); } }
             if !root.multi: MenuItem { title: "Tags…"; activated => { root.action("tags"); } }
             if !root.multi: MenuItem { title: "Copy link"; activated => { root.action("copy-link"); } }
-            if !root.multi: MenuItem { title: "Copy share card"; activated => { root.action("share-card"); } }
-            if !root.multi: Menu {
-                title: "Share card theme";
-                MenuItem { title: "Dark"; activated => { root.action("share-card:dark"); } }
-                MenuItem { title: "Light"; activated => { root.action("share-card:light"); } }
-                MenuItem { title: "Album colour"; activated => { root.action("share-card:album"); } }
-                MenuItem { title: "Minimal"; activated => { root.action("share-card:minimal"); } }
-            }
         }
     }
     HorizontalLayout {
@@ -444,14 +436,14 @@ component Row inherits Rectangle {
         Rectangle {
             width: 28px;
             Text {
-                visible: !ta.has-hover;
+                visible: !root.hovered;
                 text: root.playing ? "▶" : (root.index + 1);
                 color: root.playing ? Theme.accent : Theme.text-muted;
                 vertical-alignment: center;
                 horizontal-alignment: right;
             }
             Text {
-                visible: ta.has-hover;
+                visible: root.hovered;
                 text: "▶";
                 color: Theme.text;
                 vertical-alignment: center;
@@ -539,11 +531,11 @@ component Row inherits Rectangle {
             Text {
                 text: root.item.favorite ? "♥" : "♡";
                 color: root.item.favorite ? Theme.accent : Theme.text-muted;
-                visible: root.item.favorite || ta.has-hover;
+                visible: root.item.favorite || root.hovered;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.action("favorite"); } }
+            heart := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.action("favorite"); } }
         }
         Text {
             width: 52px;

@@ -104,22 +104,11 @@ fn rgba_buffer(img: &image::RgbaImage) -> SharedPixelBuffer<Rgba8Pixel> {
 /// Decodes encoded image bytes (JPEG/PNG) into an RGBA buffer at full size.
 #[cfg(test)]
 fn decode(bytes: &[u8]) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    decode_fit(bytes, 0)
+    image::load_from_memory(bytes).ok().map(to_buffer)
 }
 
-/// Decodes encoded image bytes (JPEG/PNG) into an RGBA buffer, first shrinking
-/// the image to fit `max_edge` pixels on its longer side, so a small thumbnail
-/// does not keep (or upload to the GPU) the full CDN size. `0` keeps the
-/// original size.
-pub fn decode_fit(bytes: &[u8], max_edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    let img = image::load_from_memory(bytes).ok()?;
-    if max_edge == 0 || img.width().max(img.height()) <= max_edge {
-        return Some(to_buffer(img));
-    }
-    Some(to_buffer(img.thumbnail(max_edge, max_edge)))
-}
-
-/// [`decode_fit`] for the image cache: opaque images stay RGB (no alpha byte), images with
+/// Decodes encoded image bytes (JPEG/PNG), first shrinking the image to fit `max_edge` pixels
+/// on its longer side (`0` keeps the original size). Opaque images stay RGB (no alpha byte), images with
 /// alpha stay RGBA.
 pub fn decode_pixels(bytes: &[u8], max_edge: u32) -> Option<Pixels> {
     let img = image::load_from_memory(bytes).ok()?;
@@ -317,20 +306,6 @@ mod tests {
             assert_eq!(a.as_bytes(), b.as_bytes());
         }
         assert!(decode(b"not an image").is_none());
-    }
-
-    #[test]
-    fn decode_fit_shrinks_to_the_longer_edge_and_never_enlarges() {
-        let jpeg = encoded(
-            image::DynamicImage::ImageRgba8(gradient(320, 160)),
-            image::ImageFormat::Png,
-        );
-        let small = decode_fit(&jpeg, 80).expect("decode");
-        assert_eq!((small.width(), small.height()), (80, 40));
-        let full = decode_fit(&jpeg, 0).expect("decode");
-        assert_eq!((full.width(), full.height()), (320, 160));
-        let same = decode_fit(&jpeg, 1000).expect("decode");
-        assert_eq!((same.width(), same.height()), (320, 160));
     }
 
     #[test]

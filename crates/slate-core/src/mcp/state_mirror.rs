@@ -32,7 +32,6 @@ pub struct McpState {
     pub history: Vec<QueueTrackSnapshot>,
     pub signal_path: Option<serde_json::Value>,
     pub lyric_line: Option<String>,
-    pub party: Option<serde_json::Value>,
     /// Repeat mode "off" | "all" | "one" and shuffle, for `queue_low` and `get_queue`.
     pub repeat: String,
 }

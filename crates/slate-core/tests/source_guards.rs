@@ -139,7 +139,6 @@ fn the_source_walk_recurses_and_sees_the_files_these_guards_are_about() {
     }
     // Nested, and one of them three levels deep, so a single-level walk fails.
     for expected in [
-        "commands/overlay.rs",
         "scrobble/musicbrainz.rs",
         "tidal_report/event.rs",
         "mcp/tools/catalog.rs",
@@ -894,10 +893,13 @@ fn the_player_publishes_to_mcp_only_while_it_runs() {
         first_lines.contains("mcp_active"),
         "publish_queue_to_mcp must check mcp_active before collecting anything"
     );
+    let now = remote
+        .split("pub(crate) fn publish_now")
+        .nth(1)
+        .expect("publish_now");
+    let first_lines: String = now.lines().take(5).collect::<Vec<_>>().join("\n");
     assert!(
-        remote.contains(
-            "if state.mcp_active.load(Ordering::Relaxed) {\n                state.mcp_state"
-        ),
+        first_lines.contains("if !state.mcp_active.load(Ordering::Relaxed) {\n            return;"),
         "publish_now must only write the MCP snapshot while the server runs"
     );
 }

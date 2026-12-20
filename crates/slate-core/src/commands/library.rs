@@ -624,6 +624,19 @@ pub async fn update_playlist(
     Ok(playlist)
 }
 
+/// Drops a playlist's cached pages after a write to it. A write that failed may still have
+/// reached the server, so they go either way.
+pub(crate) async fn after_playlist_write<T>(
+    cache: &crate::cache::DiskCache,
+    playlist_id: &str,
+    result: Result<T, SlateError>,
+) -> Result<T, SlateError> {
+    cache
+        .invalidate_tag(&format!("playlist:{playlist_id}"))
+        .await;
+    result
+}
+
 pub async fn add_track_to_playlist(
     state: &AppState,
     playlist_id: String,
@@ -635,12 +648,9 @@ pub async fn add_track_to_playlist(
         track_id
     );
     let client = state.tidal_client.lock().await;
-    client.add_track_to_playlist(&playlist_id, track_id).await?;
+    let result = client.add_track_to_playlist(&playlist_id, track_id).await;
     drop(client);
-    state
-        .disk_cache
-        .invalidate_tag(&format!("playlist:{}", playlist_id))
-        .await;
+    after_playlist_write(&state.disk_cache, &playlist_id, result).await?;
     state.disk_cache.invalidate_tag("folders").await;
     Ok(())
 }
@@ -652,14 +662,11 @@ pub async fn add_track_to_playlist_anyway(
     track_id: u64,
 ) -> Result<(), SlateError> {
     let client = state.tidal_client.lock().await;
-    client
+    let result = client
         .add_track_to_playlist_with(&playlist_id, track_id, crate::tidal_api::OnDupes::Add)
-        .await?;
-    drop(client);
-    state
-        .disk_cache
-        .invalidate_tag(&format!("playlist:{playlist_id}"))
         .await;
+    drop(client);
+    after_playlist_write(&state.disk_cache, &playlist_id, result).await?;
     state.disk_cache.invalidate_tag("folders").await;
     Ok(())
 }
@@ -675,14 +682,9 @@ pub async fn remove_track_from_playlist(
         index
     );
     let client = state.tidal_client.lock().await;
-    client
-        .remove_track_from_playlist(&playlist_id, index)
-        .await?;
+    let result = client.remove_track_from_playlist(&playlist_id, index).await;
     drop(client);
-    state
-        .disk_cache
-        .invalidate_tag(&format!("playlist:{}", playlist_id))
-        .await;
+    after_playlist_write(&state.disk_cache, &playlist_id, result).await?;
     Ok(())
 }
 
@@ -695,12 +697,9 @@ pub async fn move_playlist_item(
 ) -> Result<(), SlateError> {
     log::debug!("[move_playlist_item]: playlist_id={playlist_id}, from={from}, to={to}");
     let client = state.tidal_client.lock().await;
-    client.move_playlist_item(&playlist_id, from, to).await?;
+    let result = client.move_playlist_item(&playlist_id, from, to).await;
     drop(client);
-    state
-        .disk_cache
-        .invalidate_tag(&format!("playlist:{playlist_id}"))
-        .await;
+    after_playlist_write(&state.disk_cache, &playlist_id, result).await?;
     Ok(())
 }
 
@@ -715,15 +714,12 @@ pub async fn delete_playlist(
         playlist_id
     );
     let client = state.tidal_client.lock().await;
-    client.delete_playlist(&playlist_id).await?;
+    let result = client.delete_playlist(&playlist_id).await;
     drop(client);
+    after_playlist_write(&state.disk_cache, &playlist_id, result).await?;
     state
         .disk_cache
         .invalidate_tag(&format!("user:{}", user_id))
-        .await;
-    state
-        .disk_cache
-        .invalidate_tag(&format!("playlist:{}", playlist_id))
         .await;
     state.disk_cache.invalidate_tag("folders").await;
     Ok(())

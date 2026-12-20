@@ -20,20 +20,9 @@ impl Backend {
     pub async fn publish_queue(&self) {
         let Some(ctl) = self.controller() else {
             self.publish_queue_to_mcp().await;
-            self.mpd_changed();
             return;
         };
-        // The host's "my picks play first" order is applied before anyone is told, so
-        // MCP and MPD clients see the order that will play (#147).
-        self.party_order_queue(&ctl).await;
         self.publish_queue_to_mcp().await;
-        self.mpd_changed();
-        if crate::party_ui::hosting() {
-            let ids: Vec<u64> = ctl
-                .with_queue(|q| q.upcoming().take(300).map(|t| t.id).collect())
-                .await;
-            self.party_queue_changed(&ids);
-        }
         let (can_undo, can_redo) = ctl.undo_state();
         let rows: Vec<(String, String, bool)> = ctl
             .with_queue(|q| {
@@ -64,12 +53,8 @@ impl Backend {
         });
     }
 
-    /// Undo / redo of the user's last queue edit. A guest's queue belongs to the host.
+    /// Undo / redo of the user's last queue edit.
     pub fn queue_undo(&self, redo: bool) {
-        if crate::party_ui::is_guest() {
-            self.notify("The host controls the queue");
-            return;
-        }
         let this = self.clone();
         self.rt.spawn(async move {
             let Some(ctl) = this.controller() else { return };
@@ -81,9 +66,8 @@ impl Backend {
                 });
                 return;
             };
-            // Undoing "shuffle on" turns it off: the button, MPRIS and MPD must say so too.
+            // Undoing "shuffle on" turns it off: the button, and MPRIS must say so too.
             if this.shared.shuffle.swap(shuffle, Ordering::Relaxed) != shuffle {
-                this.mpd_changed();
                 this.ui(move |w| w.set_shuffle(shuffle));
                 if let Some(state) = this.state() {
                     let _ = slate_core::commands::playback::update_mpris_shuffle(&state, shuffle);
@@ -374,14 +358,8 @@ impl Backend {
                 "album" => this.go_album(&track),
                 "artist" => this.go_artist(&track),
                 "copy-link" => this.copy_link(&track).await,
-                "share-card" => this.copy_share_card(&track, None).await,
-                k if k.starts_with("share-card:") => {
-                    let theme = crate::share_card::Theme::parse(&k["share-card:".len()..]);
-                    this.copy_share_card(&track, Some(theme)).await;
-                }
                 "tags" => this.tags_open_dialog(&[track]),
                 "credits" => this.show_credits(&track),
-                "suggest" => this.party_suggest(track.id),
                 "versions" => this.show_track_versions(track, index, None),
                 _ => {}
             }
@@ -422,7 +400,6 @@ impl Backend {
             "artist" => self.go_artist(track),
             "credits" => self.show_credits(track),
             "copy-link" | "tags" => self.track_action(track.clone(), None, kind),
-            k if k.starts_with("share-card") => self.track_action(track.clone(), None, kind),
             _ => {}
         }
     }
@@ -463,7 +440,7 @@ impl Backend {
     }
 
     async fn copy_link(&self, track: &Track) {
-        let url = crate::share_card::track_link(track.id);
+        let url = format!("https://tidal.com/browse/track/{}", track.id);
         let result = tokio::task::spawn_blocking(move || crate::clipboard::set_text(url)).await;
         match result {
             Ok(Ok(())) => self.notify("Link copied"),

@@ -431,18 +431,24 @@ pub async fn get_mix_items(state: &AppState, mix_id: String) -> Result<MixPageRe
     log::debug!("[get_mix_items]: mix_id={}", mix_id);
 
     let cache_key = format!("mix-page:{}", mix_id);
-    match state.disk_cache.get(&cache_key, CacheTier::Dynamic).await {
-        CacheResult::Fresh(bytes) | CacheResult::Stale(bytes) => {
-            if let Ok(result) = serde_json::from_slice(&bytes) {
-                return Ok(result);
-            }
-        }
-        CacheResult::Miss => {}
-    }
+    let cached = match state.disk_cache.get(&cache_key, CacheTier::Dynamic).await {
+        CacheResult::Fresh(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(result) => return Ok(result),
+            Err(_) => None,
+        },
+        // Mixes change daily: an outdated one is only for when TIDAL cannot be reached.
+        CacheResult::Stale(bytes) => serde_json::from_slice::<MixPageResult>(&bytes).ok(),
+        CacheResult::Miss => None,
+    };
 
     let mut client = state.tidal_client.lock().await;
-    let result = client.get_mix_items(&mix_id).await?;
+    let fetched = client.get_mix_items(&mix_id).await;
     drop(client);
+    let result = match (fetched, cached) {
+        (Ok(result), _) => result,
+        (Err(_), Some(outdated)) => return Ok(outdated),
+        (Err(e), None) => return Err(e),
+    };
 
     if let Ok(json) = serde_json::to_vec(&result) {
         state
@@ -930,158 +936,6 @@ pub async fn get_artist_view_all(
             .ok();
     }
     Ok(data)
-}
-
-/// Debug command: returns the raw JSON structure of multiple page endpoints
-pub async fn debug_home_page_raw(state: &AppState) -> Result<String, SlateError> {
-    let access_token = {
-        let client = state.tidal_client.lock().await;
-        let tokens = client.tokens.as_ref().ok_or(SlateError::NotAuthenticated)?;
-        tokens.access_token.clone()
-    };
-
-    let gate = { state.tidal_client.lock().await.gate() };
-    if let Some(secs) = gate.cooling_down() {
-        return Err(SlateError::Api {
-            status: 429,
-            body: format!(
-                r#"{{"status":429,"retryAfterSecs":{},"userMessage":"Rate limited — try again in {}s"}}"#,
-                secs, secs
-            ),
-        });
-    }
-
-    let http = state
-        .proxied_http
-        .client()
-        .map_err(|e| SlateError::ProxyBlocked { reason: e.cause })?;
-    let mut summary = String::new();
-
-    let endpoints = [
-        "pages/home",
-        "pages/for_you",
-        "pages/my_collection_recently_played",
-        "pages/my_collection_my_mixes",
-        "pages/explore",
-        "pages/suggested_new_tracks_for_you",
-        "pages/suggested_new_albums_for_you",
-        "pages/show/essential_album",
-    ];
-
-    for endpoint in &endpoints {
-        summary.push_str(&format!("=== {} ===\n", endpoint));
-
-        let response = http
-            .get(format!("https://api.tidal.com/v1/{}", endpoint))
-            .header("Authorization", format!("Bearer {}", access_token))
-            .query(&[
-                ("countryCode", "US"),
-                ("deviceType", "BROWSER"),
-                ("locale", "en_US"),
-            ])
-            .send()
-            .await;
-
-        match response {
-            Ok(resp) => {
-                let status = resp.status();
-                if !status.is_success() {
-                    summary.push_str(&format!("  ERROR: status {}\n\n", status));
-                    continue;
-                }
-                let body = resp.text().await.unwrap_or_default();
-                let json: serde_json::Value = match serde_json::from_str(&body) {
-                    Ok(j) => j,
-                    Err(e) => {
-                        summary.push_str(&format!("  PARSE ERROR: {}\n\n", e));
-                        continue;
-                    }
-                };
-
-                summary.push_str(&format!(
-                    "  Top-level keys: {:?}\n",
-                    json.as_object()
-                        .map(|o| o.keys().collect::<Vec<_>>())
-                        .unwrap_or_default()
-                ));
-
-                // V1
-                if let Some(rows) = json.get("rows").and_then(|r| r.as_array()) {
-                    summary.push_str(&format!("  FORMAT: V1 (rows), {} rows\n", rows.len()));
-                    for (i, row) in rows.iter().enumerate() {
-                        if let Some(modules) = row.get("modules").and_then(|m| m.as_array()) {
-                            for module in modules {
-                                let mtype =
-                                    module.get("type").and_then(|t| t.as_str()).unwrap_or("?");
-                                let title = module
-                                    .get("title")
-                                    .and_then(|t| t.as_str())
-                                    .unwrap_or("(no title)");
-                                let item_count = module
-                                    .get("pagedList")
-                                    .and_then(|pl| pl.get("items"))
-                                    .and_then(|i| i.as_array())
-                                    .map(|a| a.len())
-                                    .or_else(|| {
-                                        module
-                                            .get("highlights")
-                                            .and_then(|h| h.as_array())
-                                            .map(|a| a.len())
-                                    })
-                                    .unwrap_or(0);
-                                let has_more = module.get("showMore").is_some();
-                                summary.push_str(&format!(
-                                    "    Row {}: type={:<30} title=\"{}\" items={} more={}\n",
-                                    i, mtype, title, item_count, has_more
-                                ));
-                            }
-                        }
-                    }
-                }
-
-                // V2
-                if let Some(items) = json.get("items").and_then(|i| i.as_array()) {
-                    summary.push_str(&format!("  FORMAT: V2 (items), {} sections\n", items.len()));
-                    for (i, item) in items.iter().enumerate() {
-                        let stype = item.get("type").and_then(|t| t.as_str()).unwrap_or("?");
-                        let title = item
-                            .get("title")
-                            .and_then(|t| t.as_str())
-                            .or_else(|| {
-                                item.get("titleTextInfo")
-                                    .and_then(|ti| ti.get("text"))
-                                    .and_then(|t| t.as_str())
-                            })
-                            .unwrap_or("(no title)");
-                        let item_count = item
-                            .get("items")
-                            .and_then(|i| i.as_array())
-                            .map(|a| a.len())
-                            .unwrap_or(0);
-                        let has_view_all =
-                            item.get("viewAll").is_some() || item.get("showMore").is_some();
-                        let first_type = item
-                            .get("items")
-                            .and_then(|i| i.as_array())
-                            .and_then(|a| a.first())
-                            .and_then(|f| f.get("type"))
-                            .and_then(|t| t.as_str())
-                            .unwrap_or("?");
-                        summary.push_str(&format!(
-                            "    Sec {}: type={:<35} title=\"{}\" items={} first={} more={}\n",
-                            i, stype, title, item_count, first_type, has_view_all
-                        ));
-                    }
-                }
-            }
-            Err(e) => {
-                summary.push_str(&format!("  FETCH ERROR: {}\n", e));
-            }
-        }
-        summary.push('\n');
-    }
-
-    Ok(summary)
 }
 
 #[cfg(test)]

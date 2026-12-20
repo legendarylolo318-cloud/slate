@@ -2,7 +2,7 @@
 //! or in a rendered image.
 
 /// True for the bidirectional embeddings, overrides, isolates and marks that can make text
-/// read in a different order than it was typed (the same set the party chat strips).
+/// read in a different order than it was typed.
 pub fn is_bidi_control(c: char) -> bool {
     matches!(
         c,

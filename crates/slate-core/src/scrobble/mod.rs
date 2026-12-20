@@ -159,6 +159,8 @@ pub struct ScrobbleManager {
     providers: RwLock<Vec<Box<dyn ScrobbleProvider>>>,
     queue: queue::ScrobbleQueue,
     current_track: Arc<Mutex<Option<TrackPlayback>>>,
+    /// Private session: nothing that plays is announced or scrobbled.
+    private: std::sync::atomic::AtomicBool,
     app_handle: crate::AppHandle,
     mb_lookup: Arc<musicbrainz::MusicBrainzLookup>,
 }
@@ -175,9 +177,16 @@ impl ScrobbleManager {
             providers: RwLock::new(Vec::new()),
             queue: queue::ScrobbleQueue::new(&queue_path, crypto),
             current_track: Arc::new(Mutex::new(None)),
+            private: std::sync::atomic::AtomicBool::new(false),
             app_handle,
             mb_lookup: Arc::new(musicbrainz::MusicBrainzLookup::new(config_dir, http)),
         }
+    }
+
+    /// Private session on or off. The track playing when it starts is dropped, not scrobbled.
+    pub async fn set_private(&self, on: bool) {
+        self.private.store(on, std::sync::atomic::Ordering::Relaxed);
+        *self.current_track.lock().await = None;
     }
 
     pub async fn add_provider(&self, provider: Box<dyn ScrobbleProvider>) {
@@ -226,6 +235,9 @@ impl ScrobbleManager {
 
     /// Called when a new track begins playing.
     pub async fn on_track_started(&self, track: ScrobbleTrack) {
+        if self.private.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         // 1. Single lock: extract previous, set new immediately
         let prev_track = {
             let mut current = self.current_track.lock().await;

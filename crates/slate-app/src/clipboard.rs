@@ -32,14 +32,3 @@ fn with<R>(
 pub fn set_text(text: String) -> Result<(), arboard::Error> {
     with(|c| c.set_text(text))
 }
-
-/// Copies an RGBA image.
-pub fn set_image(width: usize, height: usize, rgba: &[u8]) -> Result<(), arboard::Error> {
-    with(|c| {
-        c.set_image(arboard::ImageData {
-            width,
-            height,
-            bytes: std::borrow::Cow::Borrowed(rgba),
-        })
-    })
-}

@@ -42,61 +42,6 @@ fn resolve_credentials(settings: &Settings) -> (String, String) {
     }
 }
 
-/// Extract a value for `key=<value>` from URL-encoded / form-data text.
-fn extract_form_value(text: &str, key: &str) -> Option<String> {
-    let pattern = format!("{}=", key);
-    let start = text.find(&pattern)? + pattern.len();
-    let rest = &text[start..];
-    let end = rest
-        .find(|c: char| c == '&' || c == '"' || c == '\'' || c.is_whitespace())
-        .unwrap_or(rest.len());
-    let value = &rest[..end];
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
-}
-
-/// Extract a value for `"key": "value"` from JSON-like text.
-fn extract_json_value(text: &str, key: &str) -> Option<String> {
-    for quote in ['"', '\''] {
-        let pat = format!("{q}{key}{q}", q = quote, key = key);
-        if let Some(key_pos) = text.find(pat.as_str()) {
-            let after_key = &text[key_pos + pat.len()..];
-            let trimmed = after_key.trim_start();
-            let trimmed = if let Some(rest) = trimmed
-                .strip_prefix(':')
-                .or_else(|| trimmed.strip_prefix('='))
-            {
-                rest.trim_start()
-            } else {
-                continue;
-            };
-            for vq in ['"', '\''] {
-                if trimmed.starts_with(vq) {
-                    if let Some(end) = trimmed[1..].find(vq) {
-                        let value = &trimmed[1..1 + end];
-                        if !value.is_empty() {
-                            return Some(value.to_string());
-                        }
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-#[derive(Debug, Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct ParsedTokens {
-    client_id: Option<String>,
-    client_secret: Option<String>,
-    refresh_token: Option<String>,
-    access_token: Option<String>,
-}
-
 const PKCE_REDIRECT_URI: &str = "https://tidal.com/android/login/auth";
 
 #[derive(Debug, Serialize, Clone)]
@@ -107,14 +52,10 @@ pub struct PkceAuthParams {
     pub client_unique_key: String,
 }
 
-pub fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
-}
-
 /// Puts the saved session into the client without touching the network.
 /// `None` means nobody is signed in.
 pub async fn restore_saved_tokens(state: &AppState) -> Result<Option<AuthTokens>, SlateError> {
-    log::debug!("[restore_saved_tokens]: path={:?}", state.settings_path);
+    log::debug!("[restore_saved_tokens]: path={:?}", state.settings.path());
     if let Some(settings) = state.load_settings() {
         log::debug!(
             "[restore_saved_tokens]: auth_tokens present: {}, has_credentials: {}",
@@ -150,14 +91,6 @@ pub async fn refresh_saved_session(state: &AppState) {
     }
 }
 
-pub async fn load_saved_auth(state: &AppState) -> Result<Option<AuthTokens>, SlateError> {
-    let tokens = restore_saved_tokens(state).await?;
-    if tokens.is_some() {
-        refresh_saved_session(state).await;
-    }
-    Ok(tokens)
-}
-
 /// Returns saved client credentials so the Login page can pre-fill the advanced view.
 /// Only returns user-provided credentials, never embedded defaults.
 pub fn get_saved_credentials(state: &AppState) -> Result<(String, String), SlateError> {
@@ -181,39 +114,6 @@ pub fn get_default_credentials() -> Result<(String, String), SlateError> {
     } else {
         Ok((String::new(), String::new()))
     }
-}
-
-/// Whether embedded PKCE credentials are compiled in.
-pub fn has_pkce_defaults() -> Result<bool, SlateError> {
-    Ok(crate::embedded_config::has_pkce_keys())
-}
-
-pub fn parse_token_data(raw_text: String) -> Result<ParsedTokens, SlateError> {
-    let text = raw_text.trim();
-    let form_id = extract_form_value(text, "client_id");
-    let form_secret = extract_form_value(text, "client_secret");
-    let form_refresh = extract_form_value(text, "refresh_token");
-    let json_id = extract_json_value(text, "client_id");
-    let json_secret = extract_json_value(text, "client_secret");
-    let json_refresh = extract_json_value(text, "refresh_token");
-    let json_access = extract_json_value(text, "access_token");
-
-    let client_id = form_id.or(json_id);
-    let client_secret = form_secret.or(json_secret);
-    let refresh_token = form_refresh.or(json_refresh);
-    let access_token = json_access;
-
-    if client_id.is_none() && refresh_token.is_none() && access_token.is_none() {
-        return Err(SlateError::Parse(
-            "Could not find any credentials or tokens in the pasted text.".into(),
-        ));
-    }
-    Ok(ParsedTokens {
-        client_id,
-        client_secret,
-        refresh_token,
-        access_token,
-    })
 }
 
 pub async fn import_session(
@@ -265,14 +165,16 @@ pub async fn import_session(
         tokens
     };
 
-    let mut settings = state.load_settings().unwrap_or_default();
-    settings.auth_tokens = Some(final_tokens.clone());
-    // Only persist user-provided credentials, not embedded defaults
-    if !are_embedded_defaults(&client_id, &client_secret) {
-        settings.client_id = client_id;
-        settings.client_secret = client_secret;
+    {
+        let mut settings = state.edit_settings_or_reset()?;
+        settings.auth_tokens = Some(final_tokens.clone());
+        // Only persist user-provided credentials, not embedded defaults
+        if !are_embedded_defaults(&client_id, &client_secret) {
+            settings.client_id = client_id;
+            settings.client_secret = client_secret;
+        }
+        settings.save()?;
     }
-    state.save_settings(&settings)?;
 
     restore_session_services(&app).await;
 
@@ -309,18 +211,20 @@ pub async fn poll_device_auth(
             }
 
             // Save tokens and credentials
-            let mut settings = state.load_settings().unwrap_or_default();
-            settings.auth_tokens = Some(tokens.clone());
-            settings.auth_method = AuthMethod::LoginCode;
-            // Only persist user-provided credentials, not embedded defaults
-            if !are_embedded_defaults(&client_id, &client_secret) {
-                settings.client_id = client_id;
-                settings.client_secret = client_secret;
-            } else {
-                settings.client_id = String::new();
-                settings.client_secret = String::new();
+            {
+                let mut settings = state.edit_settings_or_reset()?;
+                settings.auth_tokens = Some(tokens.clone());
+                settings.auth_method = AuthMethod::LoginCode;
+                // Only persist user-provided credentials, not embedded defaults
+                if !are_embedded_defaults(&client_id, &client_secret) {
+                    settings.client_id = client_id;
+                    settings.client_secret = client_secret;
+                } else {
+                    settings.client_id = String::new();
+                    settings.client_secret = String::new();
+                }
+                settings.save()?;
             }
-            state.save_settings(&settings)?;
 
             // restore_session_services does not lock tidal_client, so calling
             // it while `client` is still in scope is safe (no re-entrant lock).
@@ -395,21 +299,23 @@ pub async fn complete_pkce_auth(
     }
 
     // Save tokens and credentials
-    let mut settings = state.load_settings().unwrap_or_default();
-    settings.auth_tokens = Some(tokens.clone());
-    settings.auth_method = AuthMethod::Pkce;
-    settings.legacy_auth_notice_count = 0;
-    // Only persist user-provided credentials, not embedded defaults
-    if !are_embedded_pkce_defaults(&client_id, &client_secret)
-        && !are_embedded_defaults(&client_id, &client_secret)
     {
-        settings.client_id = client_id;
-        settings.client_secret = client_secret;
-    } else {
-        settings.client_id = String::new();
-        settings.client_secret = String::new();
+        let mut settings = state.edit_settings_or_reset()?;
+        settings.auth_tokens = Some(tokens.clone());
+        settings.auth_method = AuthMethod::Pkce;
+        settings.legacy_auth_notice_count = 0;
+        // Only persist user-provided credentials, not embedded defaults
+        if !are_embedded_pkce_defaults(&client_id, &client_secret)
+            && !are_embedded_defaults(&client_id, &client_secret)
+        {
+            settings.client_id = client_id;
+            settings.client_secret = client_secret;
+        } else {
+            settings.client_id = String::new();
+            settings.client_secret = String::new();
+        }
+        settings.save()?;
     }
-    state.save_settings(&settings)?;
 
     restore_session_services(&app).await;
 
@@ -438,7 +344,7 @@ pub async fn logout(state: &AppState) -> Result<(), SlateError> {
     }
 
     // Release the idle inhibitor if a track had held it.
-    state.idle_inhibitor.lock().await.uninhibit().await;
+    state.idle_inhibitor.lock().await.set(false, false).await;
 
     // Clear the Tidal session: tokens + cached country. Preserve login
     // credentials (client_id/secret) for the next login.
@@ -449,13 +355,13 @@ pub async fn logout(state: &AppState) -> Result<(), SlateError> {
 
     // Clear auth tokens + purge scrobble creds from settings; keep the rest
     // (audio prefs, Discord/MCP settings, mcp_token).
-    if let Some(mut settings) = state.load_settings() {
+    if let Ok(mut settings) = state.edit_settings() {
         settings.auth_tokens = None;
         settings.last_track_id = None;
         settings.scrobble = Default::default();
-        state.save_settings(&settings).ok();
+        settings.save().ok();
     } else {
-        fs::remove_file(&state.settings_path).ok();
+        fs::remove_file(state.settings.path()).ok();
     }
 
     // Clear all cached data, including the persisted queue of this account.
@@ -465,7 +371,8 @@ pub async fn logout(state: &AppState) -> Result<(), SlateError> {
         "modes.json",
         crate::resume::FILE,
         crate::device_memory::FILE,
-        crate::alarm::FILE,
+        // Left by versions that had a wake-up alarm.
+        "alarm.json",
     ] {
         fs::remove_file(state.cache_dir.join(name)).ok();
     }
@@ -487,27 +394,6 @@ pub(crate) async fn restore_session_services(app: &AppHandle) {
         state.discord.send(crate::discord::DiscordCommand::Connect);
     }
     crate::mcp::ensure_mcp_started(app).await;
-}
-
-/// Returns `true` and increments the persisted counter when the user is on
-/// the legacy device-code auth and we've shown the notice fewer than 5
-/// times. Returns `false` otherwise (PKCE users, unauthenticated, cap hit).
-/// Atomic: callers can show the toast unconditionally on a `true` return.
-const LEGACY_AUTH_NOTICE_LIMIT: u8 = 3;
-
-pub fn consume_legacy_auth_notice(state: &AppState) -> Result<bool, SlateError> {
-    let Some(mut settings) = state.load_settings() else {
-        return Ok(false);
-    };
-    if settings.auth_tokens.is_none()
-        || settings.auth_method != AuthMethod::LoginCode
-        || settings.legacy_auth_notice_count >= LEGACY_AUTH_NOTICE_LIMIT
-    {
-        return Ok(false);
-    }
-    settings.legacy_auth_notice_count = settings.legacy_auth_notice_count.saturating_add(1);
-    state.save_settings(&settings)?;
-    Ok(true)
 }
 
 pub async fn get_session_user_id(state: &AppState) -> Result<u64, SlateError> {
@@ -547,13 +433,15 @@ async fn finish_embedded_pkce(
         log::warn!("session country refresh failed: {}", e.log_safe());
     }
 
-    let mut settings = state.load_settings().unwrap_or_default();
-    settings.auth_tokens = Some(tokens.clone());
-    settings.auth_method = AuthMethod::Pkce;
-    settings.legacy_auth_notice_count = 0;
-    settings.client_id = String::new();
-    settings.client_secret = String::new();
-    state.save_settings(&settings)?;
+    {
+        let mut settings = state.edit_settings_or_reset()?;
+        settings.auth_tokens = Some(tokens.clone());
+        settings.auth_method = AuthMethod::Pkce;
+        settings.legacy_auth_notice_count = 0;
+        settings.client_id = String::new();
+        settings.client_secret = String::new();
+        settings.save()?;
+    }
 
     restore_session_services(&app).await;
 

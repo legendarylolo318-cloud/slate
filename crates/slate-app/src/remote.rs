@@ -1,19 +1,17 @@
-//! The MCP server and the OBS overlay, seen from the app.
+//! The MCP server, seen from the app.
 //!
 //! MCP playback tools reach the app as `mcp:*` events and are carried out
 //! here with the same actions as the player bar, MPRIS and media keys. What is
-//! playing, and the queue, are published back: to the MCP state the
-//! `get_now_playing` / `get_queue` tools read, and to the overlay's page.
-//! Publishing is local (a lock and a broadcast); nothing here makes a TIDAL
+//! playing, and the queue, are published back to the MCP state the
+//! `get_now_playing` / `get_queue` tools read. Publishing is local (a lock); nothing here makes a TIDAL
 //! request except `play_tracks`, which looks up the tracks it is given.
 
 use std::sync::atomic::Ordering;
 
 use serde_json::Value;
-use slate_core::commands::{metadata, overlay as overlay_cmds};
+use slate_core::commands::metadata;
 use slate_core::mcp::events as ev;
 use slate_core::mcp::{NowPlayingSnapshot, QueueTrackSnapshot};
-use slate_core::overlay::OverlayTrackState;
 use slate_core::queue::{Repeat, Source, Track};
 
 use crate::backend::Backend;
@@ -30,7 +28,6 @@ pub(crate) struct NowInfo {
     pub title: String,
     pub artist: String,
     pub album: String,
-    pub cover_url: Option<String>,
     pub quality: String,
 }
 
@@ -41,9 +38,6 @@ impl NowInfo {
             title: track.title().to_string(),
             artist: track.artist_name().to_string(),
             album: track.album_title().to_string(),
-            cover_url: track
-                .cover_id()
-                .map(|c| crate::images::tidal_image_url(c, 320)),
             quality: String::new(),
         }
     }
@@ -97,12 +91,6 @@ impl Backend {
             }
             slate_core::mcp::runtime::EV_APPROVAL_REQUEST => self.approval_requested(&payload),
             slate_core::mcp::runtime::EV_APPROVAL_CLOSED => self.approval_closed(&payload),
-            ev::EV_PARTY_DECIDE => {
-                if let Some(id) = payload.get("requestId").and_then(Value::as_u64) {
-                    let approve = payload.get("approve").and_then(Value::as_bool) == Some(true);
-                    self.party_mcp_decide(id, approve);
-                }
-            }
             ev::EV_REMOVE_FROM_QUEUE => {
                 let ids = payload
                     .get("trackIds")
@@ -282,7 +270,7 @@ impl Backend {
         if let Ok(mut slot) = self.shared.now.lock() {
             *slot = now;
         }
-        self.publish_now(true);
+        self.publish_now();
     }
 
     /// The stream quality became known after the track started.
@@ -292,19 +280,14 @@ impl Backend {
                 now.quality = quality;
             }
         }
-        self.publish_now(true);
+        self.publish_now();
     }
 
-    /// Publishes the current state to MCP and, when `overlay`, to the overlay
-    /// page too. The playback tick passes `false`: the page animates progress
-    /// itself and only needs changes of track, play state and position jumps.
-    pub(crate) fn publish_now(&self, overlay: bool) {
+    /// Publishes the current state to the MCP server. With it off there is no one to tell, so
+    /// nothing is cloned or spawned.
+    pub(crate) fn publish_now(&self) {
         let Some(state) = self.state() else { return };
-        if overlay {
-            self.mpd_changed();
-        } else if !state.mcp_active.load(Ordering::Relaxed) {
-            // The playback tick (twice a second) feeds only MCP: with it off there is no
-            // one to tell, so nothing is cloned or spawned.
+        if !state.mcp_active.load(Ordering::Relaxed) {
             return;
         }
         let now = self.shared.now.lock().ok().and_then(|n| n.clone());
@@ -312,32 +295,17 @@ impl Backend {
         let position = f32::from_bits(self.shared.position.load(Ordering::Relaxed)).max(0.0);
         let duration = self.shared.duration().max(0.0);
         self.rt.spawn(async move {
-            let snapshot = now.as_ref().map(|n| NowPlayingSnapshot {
+            let snapshot = now.map(|n| NowPlayingSnapshot {
                 track_id: Some(n.id),
-                title: n.title.clone(),
-                artist: n.artist.clone(),
-                album: (!n.album.is_empty()).then(|| n.album.clone()),
+                title: n.title,
+                artist: n.artist,
+                album: (!n.album.is_empty()).then_some(n.album),
                 duration_seconds: duration.round() as u32,
                 position_seconds: position.round() as u32,
                 is_playing: playing,
             });
-            if state.mcp_active.load(Ordering::Relaxed) {
-                state.mcp_state.write().await.now_playing = snapshot;
-                slate_core::mcp::hooks::now_playing_changed(&state);
-            }
-            if overlay {
-                let track = now.map(|n| OverlayTrackState {
-                    title: n.title,
-                    artist: n.artist,
-                    album: (!n.album.is_empty()).then_some(n.album),
-                    cover_url: n.cover_url,
-                    is_playing: playing,
-                    position_seconds: f64::from(position),
-                    duration_seconds: f64::from(duration),
-                    quality: n.quality,
-                });
-                let _ = overlay_cmds::overlay_publish_state(&state, track).await;
-            }
+            state.mcp_state.write().await.now_playing = snapshot;
+            slate_core::mcp::hooks::now_playing_changed(&state);
         });
     }
 

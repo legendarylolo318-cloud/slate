@@ -1143,7 +1143,7 @@ impl Controller {
     // ---------- queue editing ----------
 
     /// A user edit of the queue: `f` changes it and the queue before becomes an undo step.
-    /// Autoplay, radio, DJ blocks and party requests never come through here, so they are not
+    /// Autoplay, radio and DJ blocks never come through here, so they are not
     /// undo steps (and undo carries them over, see `queue_undo`).
     fn edit<R>(&self, q: &mut Queue, f: impl FnOnce(&mut Queue) -> R) -> R {
         match self.undo.lock() {
@@ -1219,14 +1219,6 @@ impl Controller {
                 q.add_to_queue(t, None);
             }
         });
-    }
-
-    /// Adds `tracks` after everything queued: the end of the context queue, as "Fill queue"
-    /// does, not "next up" (which plays before the rest of the album or playlist). One undo
-    /// step.
-    pub async fn append_after_all(&self, tracks: Vec<Track>) {
-        let mut q = self.lock_queue().await;
-        self.edit(&mut q, |q| q.append(tracks, false, &mut rand::rng()));
     }
 
     /// "Fill queue to N minutes": adds tracks after everything queued (at the end of the
@@ -1305,18 +1297,6 @@ impl Controller {
         }
     }
 
-    /// Lets `f` reorder the manual ("next up") queue in place; not an undo step (it is the
-    /// party host's ordering rule, not an edit). Returns what `f` returned.
-    pub async fn reorder_manual(&self, f: impl FnOnce(&mut Vec<TrackRef>) -> bool) -> bool {
-        let mut q = self.lock_queue().await;
-        f(&mut q.manual)
-    }
-
-    /// Inserts into the "next up" list at `index`.
-    pub async fn insert_in_queue(&self, index: usize, track: Track) {
-        self.lock_queue().await.insert_manual(index, track, None);
-    }
-
     pub async fn remove_from_queue(&self, index: usize) {
         let mut q = self.lock_queue().await;
         self.edit(&mut q, |q| q.remove_at(index));
@@ -1332,24 +1312,6 @@ impl Controller {
     pub fn allow_autoplay_once(&self) {
         self.autoplay_once
             .store(true, std::sync::atomic::Ordering::SeqCst);
-    }
-
-    /// Empties the "next up" list but not the rest of the queue.
-    pub async fn clear_next_up(&self) {
-        self.lock_queue().await.manual.clear();
-    }
-
-    /// Empties the queue and forgets the playing track (the MPD `clear`); the caller stops audio.
-    pub async fn clear_all(&self) {
-        let mut q = self.lock_queue().await;
-        q.clear();
-        q.current = None;
-    }
-
-    /// Shuffles the upcoming tracks once, whatever the shuffle button says.
-    pub async fn shuffle_upcoming(&self) {
-        let mut q = self.lock_queue().await;
-        self.edit(&mut q, |q| q.shuffle_upcoming(&mut rand::rng()));
     }
 
     pub async fn clear_queue(&self) {
@@ -1383,11 +1345,17 @@ impl Controller {
 
     /// Start the restored current track (loaded paused-in-UI after a restart).
     pub async fn resume_current(&self) -> Outcome {
+        self.resume_current_at(None).await
+    }
+
+    /// [`resume_current`](Self::resume_current) from `start_secs` into the track: after an
+    /// interrupted stream, where it broke off.
+    pub async fn resume_current_at(&self, start_secs: Option<f32>) -> Outcome {
         let q = self.lock_queue().await;
         let Some(cur) = q.current.clone() else {
             return Outcome::Nothing;
         };
-        match playback::play_tidal_track(&self.state, cur.id, q.track_gain()).await {
+        match playback::play_tidal_track_at(&self.state, cur.id, q.track_gain(), start_secs).await {
             Ok(info) => {
                 self.set_stream(Some(info));
                 self.forget_armed();

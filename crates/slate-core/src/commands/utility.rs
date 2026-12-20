@@ -63,25 +63,9 @@ pub async fn get_image_bytes(state: &AppState, url: String) -> Result<Vec<u8>, S
     }
 }
 
-pub async fn get_cache_stats(state: &AppState) -> Result<crate::cache::CacheStats, SlateError> {
-    Ok(state.disk_cache.stats().await)
-}
-
 pub async fn clear_disk_cache(state: &AppState) -> Result<(), SlateError> {
     log::info!("[clear_disk_cache]: user-initiated cache clear");
     state.disk_cache.clear().await;
-    Ok(())
-}
-
-pub fn get_decorations(state: &AppState) -> bool {
-    state.decorations.load(Ordering::Relaxed)
-}
-
-pub fn set_decorations(state: &AppState, enabled: bool) -> Result<(), SlateError> {
-    state.decorations.store(enabled, Ordering::Relaxed);
-    let mut settings = state.load_settings().unwrap_or_default();
-    settings.decorations = enabled;
-    state.save_settings(&settings)?;
     Ok(())
 }
 
@@ -91,9 +75,9 @@ pub fn get_minimize_to_tray(state: &AppState) -> bool {
 
 pub fn set_minimize_to_tray(state: &AppState, enabled: bool) -> Result<(), SlateError> {
     state.minimize_to_tray.store(enabled, Ordering::Relaxed);
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.minimize_to_tray = enabled;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -119,9 +103,9 @@ pub fn set_volume_normalization(state: &AppState, enabled: bool) -> Result<(), S
         .set_normalization_gain(norm_gain)
         .map_err(SlateError::Audio)?;
     state.signal_path.set_normalization_enabled(enabled);
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.volume_normalization = enabled;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -146,12 +130,12 @@ pub fn set_exclusive_mode(state: &AppState, enabled: bool) -> Result<(), SlateEr
         .set_exclusive_mode(enabled, device)
         .map_err(SlateError::Audio)?;
 
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.exclusive_mode = enabled;
     if !enabled {
         settings.bit_perfect = false;
     }
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -176,12 +160,12 @@ pub fn set_bit_perfect(state: &AppState, enabled: bool) -> Result<(), SlateError
         .set_bit_perfect(enabled)
         .map_err(SlateError::Audio)?;
 
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.bit_perfect = enabled;
     if enabled {
         settings.exclusive_mode = true;
     }
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -195,9 +179,9 @@ pub fn get_smart_shuffle(state: &AppState) -> bool {
 
 pub fn set_smart_shuffle(state: &AppState, enabled: bool) -> Result<(), SlateError> {
     state.smart_shuffle.store(enabled, Ordering::Relaxed);
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.smart_shuffle = enabled;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -208,9 +192,9 @@ pub fn get_album_shuffle(state: &AppState) -> bool {
 
 pub fn set_album_shuffle(state: &AppState, enabled: bool) -> Result<(), SlateError> {
     state.album_shuffle.store(enabled, Ordering::Relaxed);
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.album_shuffle = enabled;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -225,10 +209,10 @@ pub fn set_content_filter(
     hide_explicit: bool,
     hide_ai: bool,
 ) -> Result<(), SlateError> {
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.hide_explicit = hide_explicit;
     settings.hide_ai = hide_ai;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -242,9 +226,9 @@ pub fn set_gapless(state: &AppState, enabled: bool) -> Result<(), SlateError> {
         .audio_player
         .set_gapless(enabled)
         .map_err(SlateError::Audio)?;
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.gapless = enabled;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -265,10 +249,10 @@ pub fn set_crossfade(state: &AppState, secs: u32, skip_same_album: bool) -> Resu
     }
     .clamped();
     state.audio_player.set_crossfade(c.secs, c.skip_same_album);
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.crossfade_secs = c.secs;
     settings.crossfade_skip_same_album = c.skip_same_album;
-    state.save_settings(&settings)
+    settings.save().map(|_| ())
 }
 
 pub fn get_eq(state: &AppState) -> crate::eq::Settings {
@@ -286,9 +270,9 @@ pub fn set_eq(state: &AppState, eq: crate::eq::Settings) -> Result<(), SlateErro
             .set_eq(eq.clone())
             .map_err(SlateError::Audio)?;
     }
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.eq = eq;
-    state.save_settings(&settings)
+    settings.save().map(|_| ())
 }
 
 pub fn get_crossfeed(state: &AppState) -> crate::crossfeed::Level {
@@ -312,9 +296,9 @@ pub fn set_crossfeed(state: &AppState, level: crate::crossfeed::Level) -> Result
             .set_crossfeed(level)
             .map_err(SlateError::Audio)?;
     }
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.crossfeed = level;
-    state.save_settings(&settings)
+    settings.save().map(|_| ())
 }
 
 pub fn get_max_quality(state: &AppState) -> String {
@@ -326,9 +310,9 @@ pub fn set_max_quality(state: &AppState, quality: String) -> Result<(), SlateErr
         return Err(SlateError::Parse(format!("invalid max_quality: {quality}")));
     }
     *state.max_quality.lock_safe() = quality.clone();
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.max_quality = quality;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -344,9 +328,9 @@ pub fn set_exclusive_device(state: &AppState, device: String) -> Result<(), Slat
         .audio_player
         .set_exclusive_mode(enabled, Some(device.clone()))
         .map_err(SlateError::Audio)?;
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.exclusive_device = Some(device);
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -361,11 +345,6 @@ pub fn list_audio_devices(state: &AppState) -> Result<Vec<AudioDevice>, SlateErr
     let devices = crate::audio::list_alsa_devices().map_err(SlateError::Audio)?;
     *state.cached_audio_devices.lock_safe() = Some(devices.clone());
     Ok(devices)
-}
-
-/// Snap confinement blocks the Discord socket unless the user runs a relay.
-pub fn is_snap() -> bool {
-    std::env::var("SNAP").is_ok()
 }
 
 pub fn get_discord_rpc(state: &AppState) -> bool {
@@ -383,9 +362,9 @@ pub fn set_discord_rpc(state: &AppState, enabled: bool) -> Result<(), SlateError
             .discord
             .send(crate::discord::DiscordCommand::Disconnect);
     }
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.discord_rpc = enabled;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -395,10 +374,10 @@ pub fn get_dj(state: &AppState) -> crate::dj::DjSettings {
 }
 
 pub fn set_dj(state: &AppState, dj: crate::dj::DjSettings) -> Result<(), SlateError> {
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     state.dj_enabled.store(dj.enabled, Ordering::Relaxed);
     settings.dj = dj;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -426,9 +405,11 @@ pub async fn set_report_plays(state: &AppState, enabled: bool) -> Result<(), Sla
     // Persist first: if the write fails the caller sees an error and the
     // in-memory state still matches disk. Reversing this order can silently
     // discard a user's opt-out.
-    let mut settings = state.load_settings().unwrap_or_default();
-    settings.report_plays = enabled;
-    state.save_settings(&settings)?;
+    {
+        let mut settings = state.edit_settings()?;
+        settings.report_plays = enabled;
+        settings.save()?;
+    }
 
     state.tidal_reporter.set_enabled(enabled);
     if enabled {
@@ -455,9 +436,9 @@ pub fn set_discord_status_text(state: &AppState, text: String) -> Result<(), Sla
         .discord
         .send(crate::discord::DiscordCommand::SetStatusText { text: text.clone() });
 
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.discord_status_text = text;
-    state.save_settings(&settings)?;
+    settings.save()?;
     Ok(())
 }
 
@@ -493,16 +474,16 @@ pub fn set_discord_templates(
             details: details.clone(),
             state: state_line.clone(),
         });
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.discord_details_template = details;
     settings.discord_state_template = state_line;
-    state.save_settings(&settings)
+    settings.save().map(|_| ())
 }
 
 pub fn set_discord_hide_private(state: &AppState, hide: bool) -> Result<(), SlateError> {
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.discord_hide_private = hide;
-    state.save_settings(&settings)
+    settings.save().map(|_| ())
 }
 
 /// Adds or removes `uuid` from the playlists kept off Discord.
@@ -511,87 +492,22 @@ pub fn set_discord_playlist_hidden(
     uuid: &str,
     hidden: bool,
 ) -> Result<(), SlateError> {
-    let mut settings = state.load_settings().unwrap_or_default();
+    let mut settings = state.edit_settings()?;
     settings.discord_hidden_playlists.retain(|u| u != uuid);
     if hidden {
         settings.discord_hidden_playlists.push(uuid.to_string());
     }
-    state.save_settings(&settings)
+    settings.save().map(|_| ())
 }
 
 pub fn get_proxy_settings(state: &AppState) -> crate::ProxySettings {
     state.load_settings().map(|s| s.proxy).unwrap_or_default()
 }
 
-/// The standing report of what the proxy is doing, for the banner that has to
-/// be visible before anyone is logged in.
-///
-/// Reads the live cell rather than only the saved settings, because neither
-/// state that strands a user is visible in the settings alone: a plan that is
-/// fine and a client that could not be built (`Blocked`), and a plan and client
-/// that are both fine while every request dies in transit (`Unreachable`). See
-/// `ProxyStatus::observed`. `degraded` reflects the probed host capabilities.
-///
-/// Cheap enough to poll, which the banner does: a settings decrypt, a lock read
-/// and an atomic load. It sends nothing — the reachability answer is the record
-/// of requests the app already made, so asking for the status never puts a
-/// packet on the wire.
-pub fn get_proxy_status(state: &AppState) -> crate::proxy::ProxyStatus {
-    let settings = state.load_settings().map(|s| s.proxy).unwrap_or_default();
-    let block = state.proxied_http.client().err();
-    crate::proxy::ProxyStatus::observed(
-        &settings,
-        &state.host_caps(),
-        block.as_ref().map(|e| e.cause.as_str()),
-        state.proxied_http.unreachable(),
-    )
-}
-
 /// The origin both proxy probes aim at. A real API host, so a proxy that
 /// allow-lists destinations is exercised the way the app will actually use it,
 /// and the cheapest thing it serves.
 const PROXY_PROBE_URL: &str = "https://api.tidal.com/v1/ping";
-
-/// One request through the **live** client, so a proxy that started working
-/// again can say so.
-///
-/// The count behind `unreachable` is cleared only by an answered request, and
-/// the state it describes is precisely the one in which the app makes none —
-/// the user is looking at a window whose every request is failing. Nothing else
-/// clears it: `get_proxy_status` sends nothing by design, and
-/// `test_proxy_connection` probes the settings being edited rather than the
-/// cell. Fix the proxy externally — restart it, plug the cable back in — and
-/// without this the banner stands forever.
-///
-/// So the banner calls this, and only while it is already reporting
-/// `unreachable`. Every other state keeps the property that asking about the
-/// proxy puts nothing on the wire.
-///
-/// The generation comes from `client_at` beside the client that sends, never a
-/// separate read: an answer that lands after a settings save must be discarded
-/// rather than credited to the proxy that replaced the one it used.
-///
-/// A blocked cell is left alone. Nothing can be sent through it, `unanswered`
-/// says nothing about it, and the banner reports that state separately.
-pub async fn probe_proxy_reachability(state: &AppState) {
-    probe_proxy_reachability_inner(state.proxied_http.clone(), PROXY_PROBE_URL).await;
-}
-
-/// The origin is a parameter only so a test can point it at a loopback
-/// stand-in; the command has exactly one destination.
-async fn probe_proxy_reachability_inner(cell: crate::proxy_http::ProxiedHttp, url: &str) {
-    let (generation, client) = cell.client_at();
-    let Ok(client) = client else { return };
-    // Short on purpose: this runs on a 15s poll, and a dead proxy that holds
-    // the connection open must not still be pending when the next one fires.
-    let outcome = client
-        .get(url)
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await;
-    // The count is the whole product; the response body is of no interest.
-    let _ = cell.observe_at(generation, outcome);
-}
 
 /// Persist the proxy settings, then reconfigure the transports — in that
 /// order, and the order is the whole point.
@@ -692,9 +608,11 @@ pub async fn set_proxy_settings(
     let outcome = persist_then_reconfigure(
         &settings,
         |s| {
-            let mut app_settings = state.load_settings().unwrap_or_default();
-            app_settings.proxy = s.clone();
-            state.save_settings(&app_settings)?;
+            {
+                let mut app_settings = state.edit_settings()?;
+                app_settings.proxy = s.clone();
+                app_settings.save()?;
+            }
 
             // Mirror the two non-secret fields next to the encrypted file so
             // the next launch can decide whether to scrub the proxy
@@ -727,7 +645,7 @@ pub async fn set_proxy_settings(
             //    — but not their bypass list, so for the rest of the session
             //    they proxy hosts the user had excluded. That needs a restart,
             //    plainly, and is not fixable from here.
-            if let Some(dir) = state.settings_path.parent() {
+            if let Some(dir) = state.settings.path().parent() {
                 crate::proxy::write_sidecar(dir, s);
             }
             Ok(())
@@ -754,14 +672,16 @@ pub async fn set_proxy_settings(
     outcome
 }
 
-pub async fn inhibit_idle(state: &AppState) -> Result<(), SlateError> {
-    state.idle_inhibitor.lock().await.inhibit().await;
-    Ok(())
+/// Keeps the computer awake, and with `screen` the display on too. `false, false` releases both.
+pub async fn keep_awake(state: &AppState, awake: bool, screen: bool) {
+    state.idle_inhibitor.lock().await.set(awake, screen).await;
 }
 
-pub async fn uninhibit_idle(state: &AppState) -> Result<(), SlateError> {
-    state.idle_inhibitor.lock().await.uninhibit().await;
-    Ok(())
+/// Private session, until turned off or Slate quits: plays are not scrobbled, not announced to
+/// the scrobbling services and not reported to TIDAL.
+pub async fn set_private_session(state: &AppState, on: bool) {
+    state.scrobble_manager.set_private(on).await;
+    state.tidal_reporter.set_private(on).await;
 }
 
 /// The client the "Test connection" button must use, or the reason there is
@@ -1179,119 +1099,6 @@ mod tests {
         assert!(
             crate::proxy_http::debug_view::has_all(&format!("{c:?}"), "http://127.0.0.1:3128"),
             "the test must go through the proxy it is testing: {c:?}"
-        );
-    }
-
-    /// A proxy on loopback whose health a test can flip mid-life.
-    ///
-    /// Unhealthy means "accepts and says nothing", which is what a proxy that
-    /// is not answering looks like to reqwest. The point is that the same
-    /// address recovers without the settings being touched — the scenario the
-    /// probe exists for, where the user fixes the proxy outside Slate and
-    /// nothing in the app would otherwise ever notice.
-    async fn controllable_proxy() -> (
-        std::net::SocketAddr,
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ) {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
-
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
-        let healthy = Arc::new(AtomicBool::new(false));
-        let flag = healthy.clone();
-        tokio::spawn(async move {
-            while let Ok((mut sock, _)) = l.accept().await {
-                let answer = flag.load(Ordering::SeqCst);
-                tokio::spawn(async move {
-                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                    let _ = sock.read(&mut [0u8; 4096]).await;
-                    if answer {
-                        let _ = sock
-                            .write_all(
-                                b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
-                            )
-                            .await;
-                    }
-                    let _ = sock.shutdown().await;
-                });
-            }
-        });
-        (addr, healthy)
-    }
-
-    /// The bug this command exists to close, end to end.
-    ///
-    /// The count behind `unreachable` is cleared only by an answered request,
-    /// and once the banner is up the app is making none — so a proxy repaired
-    /// externally left the bar standing forever. The probe is the request that
-    /// was missing, and it has to work in both directions: raise the state
-    /// when the proxy is silent, clear it the moment one answer comes back,
-    /// with nothing saved and no client rebuilt in between.
-    ///
-    /// `http://` rather than `https://` so the stand-in sees a proxied request
-    /// in absolute form instead of a CONNECT tunnel it would have to terminate
-    /// with TLS. The host never resolves (RFC 6761) — the proxy is the only
-    /// thing that could carry this.
-    #[tokio::test]
-    async fn the_probe_raises_the_unreachable_state_and_then_clears_it() {
-        let (addr, healthy) = controllable_proxy().await;
-        let settings = enabled(ProxyType::Http, "127.0.0.1", addr.port());
-        let plan = crate::proxy::plan(&settings, &caps()).unwrap();
-        let cell = crate::proxy_http::ProxiedHttp::from_plan(&plan, &caps());
-        let url = "http://api.example.invalid/v1/ping";
-
-        probe_proxy_reachability_inner(cell.clone(), url).await;
-        assert!(
-            !cell.unreachable(),
-            "one unanswered request is a blip, not a verdict"
-        );
-        probe_proxy_reachability_inner(cell.clone(), url).await;
-        assert!(
-            cell.unreachable(),
-            "two in a row is what the banner is allowed to report"
-        );
-
-        // The proxy comes back. Nothing is saved, nothing is rebuilt, and no
-        // other request is made — this probe is the only thing that can notice.
-        healthy.store(true, Ordering::SeqCst);
-        probe_proxy_reachability_inner(cell.clone(), url).await;
-        assert!(
-            !cell.unreachable(),
-            "an answered request must clear the count, or the banner is stuck"
-        );
-    }
-
-    /// A blocked cell has no client, so there is nothing to send through and
-    /// nothing `unanswered` could mean. The banner reports that state from the
-    /// block reason instead, and probing it would put a packet on the wire for
-    /// a question already answered.
-    #[tokio::test]
-    async fn a_blocked_cell_is_never_probed() {
-        use std::sync::atomic::AtomicBool;
-        use std::sync::Arc;
-
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = l.local_addr().unwrap();
-        let dialed = Arc::new(AtomicBool::new(false));
-        let witness = dialed.clone();
-        tokio::spawn(async move {
-            if l.accept().await.is_ok() {
-                witness.store(true, Ordering::SeqCst);
-            }
-        });
-
-        let cell = crate::proxy_http::ProxiedHttp::blocked("the settings form no plan");
-        probe_proxy_reachability_inner(cell.clone(), &format!("http://{addr}/v1/ping")).await;
-        tokio::task::yield_now().await;
-
-        assert!(
-            !dialed.load(Ordering::SeqCst),
-            "a blocked cell must not reach the network"
-        );
-        assert!(
-            !cell.unreachable(),
-            "and a cell that sent nothing has observed nothing"
         );
     }
 }

@@ -38,6 +38,12 @@ pub struct StreamMeta {
     pub at_ms: i64,
 }
 
+impl StreamMeta {
+    fn is_preview(&self) -> bool {
+        self.presentation != "FULL"
+    }
+}
+
 impl Default for StreamMeta {
     fn default() -> Self {
         Self {
@@ -144,6 +150,8 @@ impl PlaySession {
 
 pub struct TidalReporter {
     enabled: AtomicBool,
+    /// Private session: plays are not reported, whatever `enabled` says.
+    private: AtomicBool,
     app_handle: AppHandle,
     current: Mutex<Option<PlaySession>>,
     pending_meta: Mutex<HashMap<u64, StreamMeta>>,
@@ -161,6 +169,7 @@ impl TidalReporter {
     ) -> Self {
         Self {
             enabled: AtomicBool::new(enabled),
+            private: AtomicBool::new(false),
             app_handle,
             current: Mutex::new(None),
             pending_meta: Mutex::new(HashMap::new()),
@@ -233,6 +242,11 @@ impl TidalReporter {
             .await
             .remove(&tid)
             .unwrap_or_default();
+        if self.private.load(Ordering::Relaxed) || meta.is_preview() {
+            log::debug!("tidal-report: not tracking {tid}: private session or a preview");
+            *self.current.lock().await = None;
+            return;
+        }
         let src = event::resolve_source(
             source.as_ref().map(|(t, id)| (t.as_str(), id.as_str())),
             tid,
@@ -343,6 +357,12 @@ impl TidalReporter {
     /// this the live session keeps ticking while disabled, and the next enable
     /// would report a play the user opted out of, aged by the whole gap.
     /// The offline outbox survives — those plays were captured while opted in.
+    /// Private session on or off. The track playing when it starts is dropped, not reported.
+    pub async fn set_private(&self, on: bool) {
+        self.private.store(on, Ordering::Relaxed);
+        *self.current.lock().await = None;
+    }
+
     pub async fn clear_session(&self) {
         *self.current.lock().await = None;
         self.pending_meta.lock().await.clear();
@@ -567,6 +587,16 @@ mod tests {
             last_resumed_at: None, // elapsed() == accumulated_secs
             reported: false,
         }
+    }
+
+    #[test]
+    fn only_full_streams_are_reportable() {
+        assert!(!StreamMeta::default().is_preview());
+        let preview = StreamMeta {
+            presentation: "PREVIEW".into(),
+            ..StreamMeta::default()
+        };
+        assert!(preview.is_preview());
     }
 
     #[test]

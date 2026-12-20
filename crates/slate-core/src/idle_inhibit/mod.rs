@@ -40,6 +40,9 @@ impl DisplayServer {
 }
 
 pub struct IdleInhibitor {
+    /// The computer is kept from suspending.
+    awake: bool,
+    /// The screen is kept on as well.
     active: bool,
     #[cfg(target_os = "linux")]
     dbus: dbus::DbusInhibitor,
@@ -52,6 +55,7 @@ pub struct IdleInhibitor {
 impl IdleInhibitor {
     pub fn new() -> Self {
         Self {
+            awake: false,
             active: false,
             #[cfg(target_os = "linux")]
             dbus: dbus::DbusInhibitor::new(),
@@ -62,30 +66,37 @@ impl IdleInhibitor {
         }
     }
 
-    /// Inhibit screen blanking + system sleep. Runs every applicable layer for
-    /// the detected display server — no short-circuit.
-    #[cfg(not(target_os = "linux"))]
-    pub async fn inhibit(&mut self) {
-        if self.active {
-            return;
-        }
-        self.active = true;
-        #[cfg(windows)]
-        self.win.set(true);
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    pub async fn uninhibit(&mut self) {
-        if !self.active {
-            return;
-        }
-        self.active = false;
-        #[cfg(windows)]
-        self.win.set(false);
-    }
-
+    /// `awake` keeps the computer from suspending, `screen` also keeps the display on.
     #[cfg(target_os = "linux")]
-    pub async fn inhibit(&mut self) {
+    pub async fn set(&mut self, awake: bool, screen: bool) {
+        if awake != self.awake {
+            self.awake = awake;
+            if awake {
+                self.dbus.hold_awake().await;
+            } else {
+                self.dbus.release_awake().await;
+            }
+        }
+        if screen {
+            self.inhibit().await;
+        } else {
+            self.uninhibit().await;
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub async fn set(&mut self, awake: bool, screen: bool) {
+        if (awake, screen) == (self.awake, self.active) {
+            return;
+        }
+        (self.awake, self.active) = (awake, screen);
+        #[cfg(windows)]
+        self.win.set(awake, screen);
+    }
+
+    /// Runs every applicable layer for the detected display server — no short-circuit.
+    #[cfg(target_os = "linux")]
+    async fn inhibit(&mut self) {
         if self.active {
             return;
         }
@@ -121,7 +132,7 @@ impl IdleInhibitor {
     }
 
     #[cfg(target_os = "linux")]
-    pub async fn uninhibit(&mut self) {
+    async fn uninhibit(&mut self) {
         if !self.active {
             return;
         }

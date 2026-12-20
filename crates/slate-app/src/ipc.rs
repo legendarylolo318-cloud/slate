@@ -145,6 +145,9 @@ pub fn claim(link_arg: Option<&str>) -> Claim {
     Claim::Primary(rx)
 }
 
+/// Longest message read from another launch: a link, with room to spare.
+const MAX_MESSAGE_BYTES: u64 = 4096;
+
 /// `BufReader` that refuses lines longer than a link could plausibly be.
 trait LimitedLine<R: std::io::Read> {
     fn take_line_limited(self) -> BufReader<std::io::Take<R>>;
@@ -152,10 +155,7 @@ trait LimitedLine<R: std::io::Read> {
 
 impl<R: std::io::Read> LimitedLine<R> for BufReader<R> {
     fn take_line_limited(self) -> BufReader<std::io::Take<R>> {
-        BufReader::new(
-            self.into_inner()
-                .take(slate_core::queue_link::MAX_LINK_BYTES as u64 + 64),
-        )
+        BufReader::new(self.into_inner().take(MAX_MESSAGE_BYTES))
     }
 }
 

@@ -105,42 +105,6 @@ export struct KeyValue {
     value: string,
 }
 
-/// A guest's request waiting for the host (Settings → Party).
-export struct PartyRequest {
-    id: string,
-    guest: string,
-    track: string,
-    quality: string,
-    /// Guests who cannot play it.
-    unavailable: int,
-}
-
-export struct PartyGuest {
-    name: string,
-    cohost: bool,
-    /// The host muted this guest's chat.
-    muted: bool,
-}
-
-/// What the track lists need to know about a party.
-export global PartyState {
-    /// "", "host" or "guest".
-    in-out property <string> role;
-    /// A guest may send the host a track.
-    in-out property <bool> can-suggest;
-    /// "Ann 🔥": the latest reaction, shown for a few seconds.
-    in-out property <string> reaction-flash;
-    /// The host's counts for the playing track: "🔥 3  👍 1".
-    in-out property <string> reaction-tally;
-    /// "Ann: hi": the latest chat message, shown for a few seconds.
-    in-out property <string> chat-flash;
-    /// How many messages are kept (at most 100; memory only, cleared when the party ends).
-    in-out property <int> chat-count;
-    /// The newest few of them, which is what the panel draws.
-    in-out property <[string]> chat-recent;
-    in-out property <bool> chat-open;
-}
-
 /// One line of the credits panel: a group heading, or a person in a role.
 export struct CreditLine {
     heading: bool,

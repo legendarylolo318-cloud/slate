@@ -5,8 +5,6 @@ use std::collections::HashSet;
 
 use crate::queue::TrackRef;
 
-/// Presets offered in the queue menu, in minutes.
-pub const PRESETS_MIN: [u32; 5] = [15, 30, 45, 60, 90];
 /// Custom targets are 1 minute to 10 hours.
 pub const MAX_MINUTES: u32 = 600;
 

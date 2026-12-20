@@ -10,7 +10,6 @@ pub async fn run_startup(app: &AppHandle) {
     let state = app.state::<crate::AppState>();
 
     crate::mcp::ensure_mcp_started(app).await;
-    crate::overlay::ensure_overlay_started(app).await;
 
     // Saved audio modes reach the engine only once the pipeline exists.
     {

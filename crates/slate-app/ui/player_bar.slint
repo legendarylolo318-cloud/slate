@@ -2,10 +2,15 @@ import { Theme, Motion } from "theme.slint";
 import { IconButton, Bar, QualityBadges } from "widgets.slint";
 import { SettingsState } from "settings.slint";
 
+/// Keeps a button at its own height in the middle of a taller row (a layout puts it at the top).
+component Centred inherits VerticalLayout {
+    alignment: center;
+}
+
 export component PlayerBar inherits Rectangle {
     callback go-album();
     callback go-artist();
-    // Right-click on the track info: "copy-link", "share-card".
+    // Right-click on the track info: "copy-link".
     callback now-action(string);
     in property <string> title;
     in property <string> artist;
@@ -103,9 +108,13 @@ export component PlayerBar inherits Rectangle {
                         ta := Text { width: parent.width; text: root.artist; color: Theme.text-muted; font-size: 12.5px * root.scale; overflow: elide; }
                         TouchArea { enabled: root.has-track && !root.video-mini; mouse-cursor: self.enabled ? MouseCursor.pointer : MouseCursor.default; clicked => { root.go-artist(); } }
                     }
-                    if root.quality != "" || root.badge > 0 || root.atmos: HorizontalLayout {
+                    // Always there with a track: the quality arrives a moment after the title, and a
+                    // row that comes and goes would move the title at every track change.
+                    if root.has-track: HorizontalLayout {
+                        height: (root.compact ? 14px : 18px) * root.scale;
+                        alignment: start;
                         spacing: 6px * root.scale;
-                        QualityBadges { tier: root.badge; atmos: root.atmos; long-atmos: false; scale: root.scale; }
+                        if root.badge > 0 || root.atmos: QualityBadges { tier: root.badge; atmos: root.atmos; long-atmos: false; scale: root.scale; }
                         if root.quality != "": Text { text: root.quality; color: root.tint-on ? Theme.text-muted : Theme.accent; font-size: 11px * root.scale; font-weight: 600; overflow: elide; vertical-alignment: center; }
                     }
                 }
@@ -119,11 +128,11 @@ export component PlayerBar inherits Rectangle {
                 HorizontalLayout {
                     alignment: center;
                     spacing: 10px * root.scale;
-                    IconButton { tip: SettingsState.shuffle-mode == 1 ? "Shuffle albums" : "Shuffle"; menu-a: (SettingsState.shuffle-mode == 0 ? "✓ " : "") + "Shuffle tracks"; menu-b: (SettingsState.shuffle-mode == 1 ? "✓ " : "") + "Shuffle albums"; menu-picked(i) => { SettingsState.shuffle-mode = i; SettingsState.changed-int("shuffle-mode", i); } side: root.btn; icon: @image-url("icons/shuffle.svg"); active: root.shuffle; opacity: root.shuffle ? 1.0 : 0.6; clicked => { root.toggle-shuffle(); } }
-                    IconButton { tip: "Previous"; side: root.btn; icon: @image-url("icons/previous.svg"); enabled: root.has-track; clicked => { root.previous(); } }
+                    Centred { IconButton { tip: SettingsState.shuffle-mode == 1 ? "Shuffle albums" : "Shuffle"; menu-a: (SettingsState.shuffle-mode == 0 ? "✓ " : "") + "Shuffle tracks"; menu-b: (SettingsState.shuffle-mode == 1 ? "✓ " : "") + "Shuffle albums"; menu-picked(i) => { SettingsState.shuffle-mode = i; SettingsState.changed-int("shuffle-mode", i); } side: root.btn; icon: @image-url("icons/shuffle.svg"); active: root.shuffle; opacity: root.shuffle ? 1.0 : 0.6; clicked => { root.toggle-shuffle(); } } }
+                    Centred { IconButton { tip: "Previous"; side: root.btn; icon: @image-url("icons/previous.svg"); enabled: root.has-track; clicked => { root.previous(); } } }
                     IconButton { accessible-label: root.playing ? "Pause" : "Play"; primary: true; side: root.btn-primary; enabled: root.has-track; icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg"); clicked => { root.toggle-play(); } }
-                    IconButton { tip: "Next"; side: root.btn; icon: @image-url("icons/next.svg"); enabled: root.has-track; clicked => { root.next(); } }
-                    IconButton { tip: "Repeat"; side: root.btn; icon: root.repeat == 2 ? @image-url("icons/repeat-one.svg") : @image-url("icons/repeat.svg"); active: root.repeat != 0; opacity: root.repeat == 0 ? 0.6 : 1.0; clicked => { root.cycle-repeat(); } }
+                    Centred { IconButton { tip: "Next"; side: root.btn; icon: @image-url("icons/next.svg"); enabled: root.has-track; clicked => { root.next(); } } }
+                    Centred { IconButton { tip: "Repeat"; side: root.btn; icon: root.repeat == 2 ? @image-url("icons/repeat-one.svg") : @image-url("icons/repeat.svg"); active: root.repeat != 0; opacity: root.repeat == 0 ? 0.6 : 1.0; clicked => { root.cycle-repeat(); } } }
                 }
                 HorizontalLayout {
                     spacing: 8px * root.scale;
@@ -168,17 +177,18 @@ export component PlayerBar inherits Rectangle {
         if root.compact: HorizontalLayout {
             alignment: center;
             spacing: 6px * root.scale;
-            IconButton { tip: SettingsState.shuffle-mode == 1 ? "Shuffle albums" : "Shuffle"; menu-a: (SettingsState.shuffle-mode == 0 ? "✓ " : "") + "Shuffle tracks"; menu-b: (SettingsState.shuffle-mode == 1 ? "✓ " : "") + "Shuffle albums"; menu-picked(i) => { SettingsState.shuffle-mode = i; SettingsState.changed-int("shuffle-mode", i); } icon: @image-url("icons/shuffle.svg"); side: 36px * root.scale; active: root.shuffle; clicked => { root.toggle-shuffle(); } }
-            IconButton { tip: "Previous"; icon: @image-url("icons/previous.svg"); side: 40px * root.scale; enabled: root.has-track; clicked => { root.previous(); } }
+            Centred { IconButton { tip: SettingsState.shuffle-mode == 1 ? "Shuffle albums" : "Shuffle"; menu-a: (SettingsState.shuffle-mode == 0 ? "✓ " : "") + "Shuffle tracks"; menu-b: (SettingsState.shuffle-mode == 1 ? "✓ " : "") + "Shuffle albums"; menu-picked(i) => { SettingsState.shuffle-mode = i; SettingsState.changed-int("shuffle-mode", i); } icon: @image-url("icons/shuffle.svg"); side: 36px * root.scale; active: root.shuffle; clicked => { root.toggle-shuffle(); } } }
+            Centred { IconButton { tip: "Previous"; icon: @image-url("icons/previous.svg"); side: 40px * root.scale; enabled: root.has-track; clicked => { root.previous(); } } }
             IconButton { accessible-label: root.playing ? "Pause" : "Play"; primary: true; side: root.btn-primary; enabled: root.has-track; icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg"); clicked => { root.toggle-play(); } }
-            IconButton { tip: "Next"; icon: @image-url("icons/next.svg"); side: 40px * root.scale; enabled: root.has-track; clicked => { root.next(); } }
-            IconButton { tip: "Repeat"; icon: root.repeat == 2 ? @image-url("icons/repeat-one.svg") : @image-url("icons/repeat.svg"); side: 36px * root.scale; active: root.repeat != 0; clicked => { root.cycle-repeat(); } }
+            Centred { IconButton { tip: "Next"; icon: @image-url("icons/next.svg"); side: 40px * root.scale; enabled: root.has-track; clicked => { root.next(); } } }
+            Centred { IconButton { tip: "Repeat"; icon: root.repeat == 2 ? @image-url("icons/repeat-one.svg") : @image-url("icons/repeat.svg"); side: 36px * root.scale; active: root.repeat != 0; clicked => { root.cycle-repeat(); } } }
         }
         if root.compact: HorizontalLayout {
             spacing: 6px * root.scale;
-            Text { text: root.position-text; color: Theme.text-muted; font-size: 11.5px * root.scale; vertical-alignment: center; }
+            // Fixed width: the bar must not change size with the digits.
+            Text { text: root.position-text; color: Theme.text-muted; font-size: 11.5px * root.scale; vertical-alignment: center; width: 44px * root.scale; horizontal-alignment: right; }
             Bar { horizontal-stretch: 1; height: 18px * root.scale; thickness: 4px * root.scale; fraction: root.progress; picked(f) => { root.seek(f); } }
-            Text { text: root.duration-text; color: Theme.text-muted; font-size: 11.5px * root.scale; vertical-alignment: center; }
+            Text { text: root.duration-text; color: Theme.text-muted; font-size: 11.5px * root.scale; vertical-alignment: center; width: 44px * root.scale; }
         }
     }
     if root.resume-text != "": Rectangle {
@@ -201,14 +211,6 @@ export component PlayerBar inherits Rectangle {
         Menu {
             MenuItem { title: "Tags…"; activated => { root.now-action("tags"); } }
             MenuItem { title: "Copy link"; activated => { root.now-action("copy-link"); } }
-            MenuItem { title: "Copy share card"; activated => { root.now-action("share-card"); } }
-            Menu {
-                title: "Share card theme";
-                MenuItem { title: "Dark"; activated => { root.now-action("share-card:dark"); } }
-                MenuItem { title: "Light"; activated => { root.now-action("share-card:light"); } }
-                MenuItem { title: "Album colour"; activated => { root.now-action("share-card:album"); } }
-                MenuItem { title: "Minimal"; activated => { root.now-action("share-card:minimal"); } }
-            }
         }
     }
 }

@@ -86,6 +86,54 @@ fn a_fade_swaps_the_player_and_ends_cleanly() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Silent, but needs an audio device. A next track that cannot be played must not disturb the
+/// one playing, and one that can must follow it.
+#[test]
+#[ignore = "needs an audio device"]
+fn gapless_survives_a_dead_next_track() {
+    struct Seen(std::sync::Mutex<Vec<String>>);
+    impl slate_core::EventSink for Seen {
+        fn emit(&self, event: &str, _payload: serde_json::Value) {
+            self.0.lock().expect("lock").push(event.to_string());
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("slate-gapless-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let (a, b) = (dir.join("a.wav"), dir.join("b.wav"));
+    tone(&a, 440);
+    tone(&b, 660);
+    let seen = Arc::new(Seen(std::sync::Mutex::new(Vec::new())));
+    let app = AppHandle::new(Events::new(seen.clone()));
+    let signal = Arc::new(SignalPathTracker::new(app.clone()));
+    let player = AudioPlayer::new(app, signal, Default::default());
+    let next = |path: &str, id: u64| {
+        player
+            .set_next_track(path.into(), 1.0, id, id.to_string(), 0.0, 0.0, false)
+            .expect("next");
+    };
+    let events = |name: &str| {
+        let seen = seen.0.lock().expect("lock");
+        seen.iter().filter(|e| *e == name).count()
+    };
+    player.set_volume(0.0).expect("volume");
+    player
+        .play_url(&format!("file://{}", a.display()), None)
+        .expect("play a");
+    std::thread::sleep(Duration::from_millis(800));
+    next("file:///nonexistent/slate.flac", 2);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(events("audio-error"), 0, "the playing track is untouched");
+    next(&format!("file://{}", b.display()), 3);
+    // Each tone lasts about seven seconds.
+    std::thread::sleep(Duration::from_millis(7500));
+    assert_eq!(events("track-advanced"), 1);
+    std::thread::sleep(Duration::from_millis(7500));
+    assert_eq!(events("track-finished"), 1);
+    assert_eq!(events("audio-error"), 0);
+    player.stop().expect("stop");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn nothing_is_armed_or_fading_by_default() {
     let app = AppHandle::new(Events::null());

@@ -1,5 +1,47 @@
 # Changelog
 
+## [Unreleased]
+
+A smaller Slate that builds faster, plus the fixes SONE made up to 2026-12.
+
+### Building
+- A clean `cargo build --release` takes 2 min 40 s on a 24-core machine; before, it was not done
+  after 8 minutes. The last step ran on one core and took 9 GB of memory. Published builds still
+  use the slower, smaller settings.
+
+### Removed
+- Listening party, phone remote (MPD), OBS overlay, wake-up alarm, share cards, queue links,
+  and the Spotify / Apple Music / CSV import. CSV / M3U export, "Copy link" and the personal
+  data export and import stay.
+- The packages only those used, code nothing called any more, and icon files for platforms
+  Slate does not ship on.
+
+### Added
+- Settings → Scrobbling → Private session: until you quit Slate, nothing you play is scrobbled
+  or reported to TIDAL (from SONE).
+- Slate keeps the computer awake while music plays. The screen stays on only in full screen or
+  while a video plays (from SONE).
+
+### Fixed
+- The play button on album and playlist cards flickered while the pointer was on it, and the
+  heart on track rows and the remove button in the queue disappeared under the pointer.
+- Player bar: the seek bar jumped back after a seek and at track changes; its width twitched
+  with the time; the cover flashed empty and the title moved at every track change; the small
+  transport buttons were not centred on the play button.
+- Settings could be lost: when the settings file could not be read once, the next change
+  replaced it with defaults, sign-in included. An unreadable file is now left alone, changes
+  made at the same moment no longer undo each other, and a new sign-in keeps the old file
+  beside the new one.
+- A stream that broke off was treated as a finished track. Playback now stops with a message,
+  releases the audio device, and Play goes on from the same place.
+- Gapless: a next track that could not be loaded was armed anyway and played as silence, and one
+  replaced while it was loading could still play.
+- Seeking lands on the exact position instead of the nearest keyframe.
+- 30-second previews are no longer reported to TIDAL as plays.
+- Mixes could stay a day out of date.
+- A playlist change that failed half-way left the old track list on show.
+- "View all" pages that came up empty.
+
 ## [2.1.1] - 2026-11-28
 
 ### Fixed

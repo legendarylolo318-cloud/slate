@@ -1,6 +1,6 @@
 ---
 name: Question / support
-about: Ask for help using SONE
+about: Ask for help using Slate
 title: '[Question] '
 labels: question
 ---
@@ -17,10 +17,10 @@ Stuck on something? Happy to help, share as much as you can below and we'll take
 
 ## Your setup
 
-- **SONE version**: <!-- e.g. 0.16.0 -->
-- **Install source**: <!-- Flatpak, AUR, or built from source -->
+- **Slate version**: <!-- e.g. 2.1.1 -->
+- **Install source**: <!-- AppImage, Windows installer, or built from source -->
 - **Distro + desktop**: <!-- e.g. Fedora 40, GNOME 46 on Wayland -->
 
 ## One last thing
 
-- [ ] I had a quick look through [existing issues](https://github.com/lullabyX/sone/issues?q=is%3Aissue) and skimmed the README before posting.
+- [ ] I had a quick look through [existing issues](https://github.com/legendarylolo318-cloud/slate/issues?q=is%3Aissue) and skimmed the README before posting.

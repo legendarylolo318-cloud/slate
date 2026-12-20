@@ -83,6 +83,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p slate
+        env:
+          # Smallest and fastest binary; slow to build, so not the default (Cargo.toml).
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Fetch linuxdeploy
         run: |
           curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20250213-2/linuxdeploy-x86_64.AppImage
@@ -183,6 +187,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p slate
+        env:
+          # Smallest and fastest binary; slow to build, so not the default (Cargo.toml).
+          CARGO_PROFILE_RELEASE_LTO: fat
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
       - name: Bundle
         shell: pwsh
         run: ./packaging/windows/collect.ps1 -Out dist/slate-win

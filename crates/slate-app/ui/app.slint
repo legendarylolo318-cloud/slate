@@ -15,8 +15,8 @@ import { IconButton, TextField, Button, Segmented } from "widgets.slint";
 import { ShortcutOverlay, Shortcut, Shortcuts } from "shortcuts.slint";
 import { ListView } from "std-widgets.slint";
 import { Dnd } from "dnd.slint";
-import { TrackRow, PlaylistEntry, CardItem, CardRow, QueueRow, LyricLine, PresetTile, KeyValue, Choice, ShortcutRow, RoleRow, SmartRuleRow, VersionRow, PartyState, PartyRequest, PartyGuest, CreditLine, EqBand } from "types.slint";
-export { MiniPlayerWindow, StripWindow, TrackRow, PlaylistEntry, CardItem, CardRow, QueueRow, LyricLine, PresetTile, KeyValue, Choice, ShortcutRow, RoleRow, SmartRuleRow, VersionRow, PartyRequest, PartyGuest, CreditLine, EqBand, Shortcut, Shortcuts, Dnd, SettingsState, PartyState, ProfileState, DjState, Theme, Motion }
+import { TrackRow, PlaylistEntry, CardItem, CardRow, QueueRow, LyricLine, PresetTile, KeyValue, Choice, ShortcutRow, RoleRow, SmartRuleRow, VersionRow, CreditLine, EqBand } from "types.slint";
+export { MiniPlayerWindow, StripWindow, TrackRow, PlaylistEntry, CardItem, CardRow, QueueRow, LyricLine, PresetTile, KeyValue, Choice, ShortcutRow, RoleRow, SmartRuleRow, VersionRow, CreditLine, EqBand, Shortcut, Shortcuts, Dnd, SettingsState, ProfileState, DjState, Theme, Motion }
 
 export enum Screen { loading, login, main }
 
@@ -137,11 +137,8 @@ export component AppWindow inherits Window {
     in-out property <bool> dialog-open: false;
     // A dialog's field takes focus (autofocus) and disappears with the dialog: give the focus back
     // to the shortcut scope, or no shortcut works until something is clicked.
-    // A dialog that holds work in the backend (an import's review, a queue link) lets go of
-    // it however the dialog closes; after Create / Replace / Add this finds nothing left.
     changed dialog-open => {
         if (!root.dialog-open) {
-            if (root.dialog-kind == "import-review" || root.dialog-kind == "queue-link") { root.dialog-accepted(root.dialog-kind, "dismissed", ""); }
             fs.focus();
         }
     }
@@ -218,7 +215,6 @@ export component AppWindow inherits Window {
     callback dialog-accepted(string, string, string);
     callback add-to-playlist(int, string);
     callback create-playlist(int, string);
-    callback import-playlist();
     callback create-folder(string);
     callback play-row(int);
     callback row-action(int, string);
@@ -260,7 +256,6 @@ export component AppWindow inherits Window {
     callback select-row(int, bool, bool);
     callback select-all();
     callback select-clear();
-    callback party-react(int);
     callback lyrics-visible(bool);
     // True while any lyrics view is open; the saved offset is read only then.
     property <bool> lyrics-shown: (root.panel == "lyrics" && !root.compact) || root.fullscreen || root.lyrics-full;
@@ -297,17 +292,12 @@ export component AppWindow inherits Window {
     in property <bool> has-track;
     in property <string> position-text: "0:00";
     in property <string> duration-text: "0:00";
-    in property <float> progress;
+    in-out property <float> progress;
     in property <float> volume: 1;
     in property <bool> shuffle;
     in property <int> repeat;
     in property <string> error;
     in property <string> notice;
-    /// The wake-up alarm's bar: what it is doing, with Snooze / Stop while it rings.
-    in property <string> alarm-text;
-    in property <bool> alarm-ringing;
-    callback alarm-snooze();
-    callback alarm-stop();
     /// A paced playlist edit is running: the notice bar shows Cancel.
     in property <bool> bulk-running;
     callback cancel-bulk();
@@ -453,19 +443,6 @@ export component AppWindow inherits Window {
                             Text { text: root.update-notice; color: Theme.on-accent; font-weight: 600; vertical-alignment: center; overflow: elide; }
                             Button { label: "View release"; height: 28px; y: (parent.height - self.height) / 2; clicked => { root.open-update(); } }
                             Button { label: "Dismiss"; height: 28px; y: (parent.height - self.height) / 2; clicked => { root.dismiss-update(); } }
-                        }
-                    }
-                    if root.alarm-text != "": Rectangle {
-                        height: 40px;
-                        background: Theme.accent;
-                        HorizontalLayout {
-                            padding-left: 16px;
-                            padding-right: 8px;
-                            spacing: 12px;
-                            alignment: center;
-                            Text { text: root.alarm-text; color: Theme.on-accent; font-weight: 600; vertical-alignment: center; overflow: elide; }
-                            if root.alarm-ringing: Button { label: "Snooze 10 min"; height: 28px; y: (parent.height - self.height) / 2; clicked => { root.alarm-snooze(); } }
-                            Button { label: root.alarm-ringing ? "Stop" : "Dismiss"; height: 28px; y: (parent.height - self.height) / 2; clicked => { root.alarm-stop(); } }
                         }
                     }
                     if root.notice != "": Rectangle {
@@ -622,33 +599,6 @@ export component AppWindow inherits Window {
                     close => { root.panel = ""; }
                 }
             }
-            // Emoji reactions: only while a party runs.
-            if PartyState.role != "" && !root.compact: Rectangle {
-                height: 30px;
-                background: Theme.surface;
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 4px;
-                    alignment: end;
-                    Text {
-                        text: PartyState.chat-flash != "" ? PartyState.chat-flash : (PartyState.reaction-flash != "" ? PartyState.reaction-flash : PartyState.reaction-tally);
-                        color: PartyState.chat-flash != "" || PartyState.reaction-flash != "" ? Theme.accent : Theme.text-muted;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        horizontal-stretch: 1;
-                        horizontal-alignment: right;
-                        overflow: elide;
-                    }
-                    for e[i] in ["👍", "❤️", "🔥", "😂", "🎉", "👏"]: Rectangle {
-                        width: 30px;
-                        border-radius: 6px;
-                        background: ta.has-hover ? Theme.surface-raised : transparent;
-                        ta := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.party-react(i); } }
-                        Text { text: e; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
-                    }
-                }
-            }
             PlayerBar {
                 // The three-column bar needs ~1250px (more when enlarged); below that
                 // the stacked layout is used.
@@ -688,7 +638,7 @@ export component AppWindow inherits Window {
                 cycle-repeat => { root.cycle-repeat(); }
                 toggle-play => { root.toggle-play(); }
                 toggle-mute => { root.toggle-mute(); }
-                seek(f) => { root.seek(f); }
+                seek(f) => { root.progress = f; root.seek(f); }
                 set-volume(v) => { root.set-volume(v); }
                 open-signal-path => { root.open-signal-path(); }
                 open-miniplayer => { root.open-miniplayer(); }
@@ -731,7 +681,7 @@ export component AppWindow inherits Window {
             toggle-shuffle => { root.toggle-shuffle(); }
             cycle-repeat => { root.cycle-repeat(); }
             toggle-favorite => { root.toggle-favorite(); }
-            seek(f) => { root.seek(f); }
+            seek(f) => { root.progress = f; root.seek(f); }
             lyric-seek(i) => { root.lyric-seek(i); }
         }
 
@@ -792,15 +742,6 @@ export component AppWindow inherits Window {
                             enabled: root.folder-name != "";
                             clicked => { root.create-folder(root.folder-name); root.folder-name = ""; root.picker-open = false; }
                         }
-                    }
-                    if root.picker-target == -1: HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        Button {
-                            label: "Import from file…";
-                            clicked => { root.picker-open = false; root.import-playlist(); }
-                        }
-                        Text { text: "CSV or M3U, e.g. a Slate or Spotify export"; color: Theme.text-muted; font-size: 12px; vertical-alignment: center; }
                     }
                     if root.picker-target != -1: Text { text: "OR PICK ONE"; font-size: 11px; color: Theme.text-muted; }
                     if root.picker-target != -1: ListView {
@@ -1068,19 +1009,13 @@ export component AppWindow inherits Window {
                     padding: 16px;
                     spacing: 10px;
                     Text {
-                        text: root.dialog-kind == "snapshots" ? "Queue snapshots" : root.dialog-kind == "rename" ? "Rename" : root.dialog-kind == "delete" ? "Delete this?" : root.dialog-kind == "dedupe" ? "Remove duplicates" : root.dialog-kind == "artists" ? "Go to artist" : root.dialog-kind == "compare" ? "Compare with…" : root.dialog-kind == "dup" ? "Already in playlist" : root.dialog-kind == "party-set" ? "Save set as playlist" : root.dialog-kind == "fill" ? "Fill queue to…" : root.dialog-kind == "queue-link" ? "Open queue link" : root.dialog-kind == "import-review" ? "Review the import" : root.dialog-kind == "tags" ? (root.dialog-count > 1 ? "Tags (" + root.dialog-count + " tracks)" : "Tags") : "Move to folder";
+                        text: root.dialog-kind == "snapshots" ? "Queue snapshots" : root.dialog-kind == "rename" ? "Rename" : root.dialog-kind == "delete" ? "Delete this?" : root.dialog-kind == "dedupe" ? "Remove duplicates" : root.dialog-kind == "artists" ? "Go to artist" : root.dialog-kind == "compare" ? "Compare with…" : root.dialog-kind == "dup" ? "Already in playlist" : root.dialog-kind == "fill" ? "Fill queue to…" : root.dialog-kind == "tags" ? (root.dialog-count > 1 ? "Tags (" + root.dialog-count + " tracks)" : "Tags") : "Move to folder";
                         font-size: 18px; font-weight: 700; color: Theme.text;
                     }
                     if root.dialog-kind == "delete": Text {
                         text: "This cannot be undone.";
                         color: Theme.text-muted;
                     }
-                    if root.dialog-kind == "import-review": Flickable {
-                        vertical-stretch: 1;
-                        content-height: import-text.preferred-height;
-                        import-text := Text { width: parent.width; text: root.dialog-text; color: Theme.text-muted; wrap: word-wrap; }
-                    }
-                    if root.dialog-kind == "queue-link": Text { text: root.dialog-text; color: Theme.text-muted; wrap: word-wrap; vertical-stretch: 1; }
                     if root.dialog-kind == "dup": Text { text: root.dialog-text; color: Theme.text-muted; wrap: word-wrap; vertical-stretch: 1; }
                     if root.dialog-kind == "compare": Flickable {
                         vertical-stretch: 1;
@@ -1163,13 +1098,6 @@ export component AppWindow inherits Window {
                     }
                     // The list is only as tall as its rows: the rest goes below it, not above the field.
                     if root.dialog-kind == "tags": Rectangle { vertical-stretch: 1; }
-                    if root.dialog-kind == "party-set": TextField {
-                        autofocus: true;
-                        text <=> root.dialog-text;
-                        placeholder: "Playlist name";
-                        field-width: 340px;
-                        accepted(t) => { root.dialog-accepted("party-set", "", t); root.dialog-open = false; }
-                    }
                     if root.dialog-kind == "snapshots": HorizontalLayout {
                         spacing: 8px;
                         vertical-stretch: 0;
@@ -1224,11 +1152,6 @@ export component AppWindow inherits Window {
                         if root.dialog-kind == "rename": Button { label: "Rename"; primary: true; enabled: root.dialog-text != ""; clicked => { root.dialog-accepted("rename", root.dialog-target, root.dialog-text); root.dialog-open = false; } }
                         if root.dialog-kind == "tags": Button { label: "Add"; primary: true; enabled: root.dialog-text != ""; clicked => { root.tag-dialog("add", root.dialog-text); } }
                         if root.dialog-kind == "fill": Button { label: "Fill"; primary: true; enabled: root.dialog-text != ""; clicked => { root.dialog-accepted("fill", "", root.dialog-text); root.dialog-open = false; } }
-                        if root.dialog-kind == "party-set": Button { label: "Save"; primary: true; clicked => { root.dialog-accepted("party-set", "", root.dialog-text); root.dialog-open = false; } }
-                        if root.dialog-kind == "import-review": Button { label: "Create matched + uncertain"; clicked => { root.dialog-accepted("import-review", "all", ""); root.dialog-open = false; } }
-                        if root.dialog-kind == "import-review": Button { label: "Create matched only"; primary: true; clicked => { root.dialog-accepted("import-review", "matched", ""); root.dialog-open = false; } }
-                        if root.dialog-kind == "queue-link": Button { label: "Add to queue"; clicked => { root.dialog-accepted("queue-link", "add", ""); root.dialog-open = false; } }
-                        if root.dialog-kind == "queue-link": Button { label: "Replace queue"; primary: true; clicked => { root.dialog-accepted("queue-link", "replace", ""); root.dialog-open = false; } }
                         if root.dialog-kind == "dup": Button { label: "Add anyway"; primary: true; clicked => { root.dialog-accepted("dup", root.dialog-target, ""); root.dialog-open = false; } }
                         if root.dialog-kind == "dedupe": Button { label: "Remove"; danger: true; clicked => { root.dialog-accepted("dedupe", root.dialog-target, ""); root.dialog-open = false; } }
                         if root.dialog-kind == "delete": Button { label: "Delete"; danger: true; clicked => { root.dialog-accepted("delete", root.dialog-target, ""); root.dialog-open = false; } }

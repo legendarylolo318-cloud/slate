@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use slate_core::commands::{mcp, mpd, overlay, scrobble, utility};
+use slate_core::commands::{mcp, scrobble, utility};
 use slate_core::{AppState, ProxySettings, ProxyType};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -40,8 +40,6 @@ struct Snapshot {
     proxy: ProxySettings,
     auth_max: bool,
     mcp: (bool, String),
-    overlay: (bool, String),
-    mpd: slate_core::commands::mpd::MpdInfo,
     dj: slate_core::dj::DjSettings,
 }
 
@@ -101,10 +99,6 @@ async fn snapshot(state: &Arc<AppState>) -> Snapshot {
     if let Ok(i) = mcp::mcp_get_connection_info(state).await {
         s.mcp = (i.enabled, i.url.unwrap_or_default());
     }
-    if let Ok(i) = overlay::overlay_get_connection_info(state).await {
-        s.overlay = (i.enabled, i.url.unwrap_or_default());
-    }
-    s.mpd = mpd::mpd_info(state).await;
     s
 }
 
@@ -146,7 +140,6 @@ fn apply(w: &AppWindow, s: Snapshot, prefs: &UiPrefs) {
     g.set_bit_perfect(s.bit_perfect);
     g.set_show_alsa_options(cfg!(any(target_os = "linux", windows)));
     crate::custom_themes::sync(w);
-    crate::party_ui::fill(w);
     crate::eq_ui::fill(w, &s.eq, s.exclusive || s.bit_perfect);
     g.set_global_shortcuts(prefs.global_shortcuts);
     g.set_check_updates(prefs.check_updates);
@@ -216,12 +209,6 @@ fn apply(w: &AppWindow, s: Snapshot, prefs: &UiPrefs) {
     g.set_proxy_pass(s.proxy.password.unwrap_or_default().into());
     g.set_mcp_enabled(s.mcp.0);
     g.set_mcp_url(s.mcp.1.into());
-    g.set_overlay_enabled(s.overlay.0);
-    g.set_overlay_url(s.overlay.1.into());
-    g.set_mpd_enabled(s.mpd.running);
-    g.set_mpd_lan(s.mpd.lan);
-    g.set_mpd_address(s.mpd.address.into());
-    g.set_mpd_password(s.mpd.password.into());
     g.set_version(env!("CARGO_PKG_VERSION").into());
 }
 
@@ -236,7 +223,6 @@ impl Backend {
         let this = self.clone();
         self.rt.spawn(async move {
             let Some(state) = this.state() else { return };
-            this.alarm_settings_opened();
             let snap = snapshot(&state).await;
             let prefs = UiPrefs::load();
             this.ui(move |w| {
@@ -287,10 +273,6 @@ impl Backend {
                 this.eq_set_enabled(v);
                 return;
             }
-            if key.starts_with("party-") {
-                this.party_pref_bool(&key, v);
-                return;
-            }
             let Some(state) = this.state() else { return };
             let result: Result<(), String> = match key.as_str() {
                 "minimize-to-tray" => {
@@ -339,10 +321,6 @@ impl Backend {
                     crate::platform::track_notify::set_enabled(v);
                     prefs.save().map_err(|e| e.to_string())
                 }
-                k if k.starts_with("alarm-") => {
-                    this.alarm_edit(k, crate::alarm::AlarmEdit::Bool(v));
-                    return;
-                }
                 "device-memory" => {
                     let mut prefs = crate::uiprefs::UiPrefs::load();
                     prefs.device_memory = v;
@@ -369,19 +347,15 @@ impl Backend {
                     r
                 }
                 "bit-perfect" => utility::set_bit_perfect(&state, v).map_err(|e| e.log_safe()),
+                "private-session" => {
+                    utility::set_private_session(&state, v).await;
+                    Ok(())
+                }
                 "report-plays" => utility::set_report_plays(&state, v)
                     .await
                     .map_err(|e| e.log_safe()),
                 "discord-rpc" => utility::set_discord_rpc(&state, v).map_err(|e| e.log_safe()),
                 "mcp" => mcp::mcp_set_enabled(&state, this.app.clone(), v)
-                    .await
-                    .map(|_| ())
-                    .map_err(|e| e.log_safe()),
-                "mpd" => mpd::mpd_set_enabled(&state, v)
-                    .await
-                    .map_err(|e| e.log_safe()),
-                "mpd-lan" => mpd::mpd_set_lan(&state, v).await.map_err(|e| e.log_safe()),
-                "overlay" => overlay::overlay_set_enabled(&state, v)
                     .await
                     .map(|_| ())
                     .map_err(|e| e.log_safe()),
@@ -406,10 +380,6 @@ impl Backend {
         let key = key.to_string();
         let this = self.clone();
         self.rt.spawn(async move {
-            if key.starts_with("party-") {
-                this.party_pref_int(&key, i);
-                return;
-            }
             let Some(state) = this.state() else { return };
             let usize_i = usize::try_from(i).unwrap_or(0);
             let result: Result<(), String> = match key.as_str() {
@@ -440,10 +410,6 @@ impl Backend {
                     slate_core::crossfeed::Level::from_index(usize_i as i32),
                 )
                 .map_err(|e| e.log_safe()),
-                k if k.starts_with("alarm-") => {
-                    this.alarm_edit(k, crate::alarm::AlarmEdit::Int(usize_i as i32));
-                    return;
-                }
                 "reduce-motion" => {
                     let mut p = UiPrefs::load();
                     p.reduce_motion = u8::try_from(usize_i.min(2)).unwrap_or(0);
@@ -509,31 +475,6 @@ impl Backend {
                 this.eq_edited(&key, &v);
                 return;
             }
-            if key == "alarm-what-link" {
-                this.alarm_use_link(&v);
-                return;
-            }
-            if key == "alarm-time" {
-                this.alarm_edit("alarm-time", crate::alarm::AlarmEdit::Text(v));
-                return;
-            }
-            if key == "party-name" {
-                let mut p = UiPrefs::load();
-                p.party_name = slate_core::party::proto::clean_name(&v);
-                if v.trim().is_empty() {
-                    p.party_name.clear();
-                }
-                let _ = p.save();
-                return;
-            }
-            if key == "party-relay" {
-                let mut p = UiPrefs::load();
-                p.party_relay = v.trim().to_string();
-                if let Err(e) = p.save() {
-                    this.settings_status(format!("Could not save: {e}"));
-                }
-                return;
-            }
             if key == "dj-base-url" || key == "dj-model" || key == "dj-api-key" {
                 let mut d = utility::get_dj(&state);
                 match key.as_str() {
@@ -572,64 +513,6 @@ impl Backend {
                 }
                 "discord-reset" => this.discord_reset_templates(),
                 n if n.starts_with("eq-") => this.eq_action(n),
-                "alarm-what-queue" => this.alarm_edit(
-                    "alarm-what",
-                    crate::alarm::AlarmEdit::What(Default::default()),
-                ),
-                "alarm-what-playing" => this.alarm_use_playing(),
-                "service-import" => this.service_import(),
-                "party-start" => this.party_start(),
-                "party-takeover" => this.party_takeover(),
-                "party-decline" => this.party_decline(),
-                "party-vote" => this.party_vote(),
-                "party-approve-all" => this.party_decide_all(true),
-                "party-deny-all" => this.party_decide_all(false),
-                n if n.starts_with("party-cohost:") => {
-                    this.party_cohost(&n["party-cohost:".len()..], true)
-                }
-                n if n.starts_with("party-uncohost:") => {
-                    this.party_cohost(&n["party-uncohost:".len()..], false)
-                }
-                "party-end" => this.party_end(),
-                "party-save-set" => this.party_offer_save_set(),
-                "party-join" => {
-                    let t = this
-                        .read_ui(|w| w.global::<SettingsState>().get_party_ticket().to_string())
-                        .await;
-                    this.party_join(&t);
-                }
-                "party-copy" => {
-                    let link = this
-                        .read_ui(|w| w.global::<SettingsState>().get_party_link().to_string())
-                        .await;
-                    if !link.is_empty() {
-                        this.copy_setting_url(Some(link), "Party link").await;
-                    }
-                }
-                "party-chat-send" => {
-                    let text = this
-                        .read_ui(|w| {
-                            let g = w.global::<SettingsState>();
-                            let t = g.get_party_chat_draft().to_string();
-                            g.set_party_chat_draft("".into());
-                            t
-                        })
-                        .await;
-                    this.party_chat_send(text);
-                }
-                n if n.starts_with("party-mute:") => {
-                    this.party_chat_mute(&n["party-mute:".len()..], true)
-                }
-                n if n.starts_with("party-unmute:") => {
-                    this.party_chat_mute(&n["party-unmute:".len()..], false)
-                }
-                n if n.starts_with("party-kick:") => this.party_kick(&n["party-kick:".len()..]),
-                n if n.starts_with("party-approve:") => {
-                    this.party_decide_id(&n["party-approve:".len()..], true);
-                }
-                n if n.starts_with("party-deny:") => {
-                    this.party_decide_id(&n["party-deny:".len()..], false);
-                }
                 "agent-refresh" => this.load_settings_ui(),
                 "dj-go" => {
                     let d = this
@@ -674,30 +557,6 @@ impl Backend {
                         .ok()
                         .and_then(|i| i.url);
                     this.copy_setting_url(url, "MCP URL").await;
-                }
-                "mpd-copy-password" => {
-                    let info = mpd::mpd_info(&state).await;
-                    this.copy_setting_url(Some(info.password), "MPD password")
-                        .await;
-                }
-                "mpd-new-password" => match mpd::mpd_new_password(&state).await {
-                    Ok(_) => {
-                        this.settings_status(
-                            "New MPD password set; connected clients were disconnected.",
-                        );
-                        this.load_settings_ui();
-                    }
-                    Err(e) => this.settings_status(format!(
-                        "Could not change the password: {}",
-                        e.log_safe()
-                    )),
-                },
-                "overlay-copy" => {
-                    let url = overlay::overlay_get_connection_info(&state)
-                        .await
-                        .ok()
-                        .and_then(|i| i.url);
-                    this.copy_setting_url(url, "Overlay URL").await;
                 }
                 #[cfg(target_os = "linux")]
                 "app-menu-add" | "app-menu-remove" => {

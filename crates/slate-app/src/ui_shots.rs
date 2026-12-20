@@ -70,6 +70,91 @@ fn save(window: &MinimalSoftwareWindow, w: u32, h: u32, path: &std::path::Path) 
     }
 }
 
+/// Moves the pointer onto the play button of an album card in the real window. The button lies
+/// over the card and used to hide as soon as it took the hover, then come back: a flicker.
+/// On demand only because the platform can be set once per test process.
+#[test]
+#[ignore = "sets the Slint platform; run on demand"]
+fn card_play_button_stays_under_the_pointer() {
+    use slint::{LogicalPosition, ModelRc, VecModel};
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Offscreen(window.clone()))).expect("platform");
+    let app = AppWindow::new().expect("window");
+    app.set_screen(Screen::Main);
+    app.set_view("cards".into());
+    let card = crate::bootstrap::CardItem {
+        kind: "album".into(),
+        title: "Album".into(),
+        ..Default::default()
+    };
+    app.set_card_rows(ModelRc::new(VecModel::from(vec![
+        // The page header, then one row of the grid.
+        crate::bootstrap::CardRow::default(),
+        crate::bootstrap::CardRow {
+            kind: 3,
+            cards: ModelRc::new(VecModel::from(vec![card])),
+            ..Default::default()
+        },
+    ])));
+    app.show().expect("show");
+    let (w, h) = (1300u32, 800u32);
+    window.set_size(PhysicalSize::new(w, h));
+    settle();
+    let accent = app.global::<crate::bootstrap::Theme>().get_accent();
+    let shot = || {
+        let mut buf = vec![PremultipliedRgbaColor::default(); (w * h) as usize];
+        slint::platform::update_timers_and_animations();
+        window.request_redraw();
+        window.draw_if_needed(|r| {
+            r.render(&mut buf, w as usize);
+        });
+        buf
+    };
+    let move_to = |x: f32, y: f32| {
+        window.dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(x, y),
+        });
+    };
+    let near = |p: &PremultipliedRgbaColor| {
+        let d = |a: u8, b: u8| a.abs_diff(b) < 70;
+        d(p.red, accent.red()) && d(p.green, accent.green()) && d(p.blue, accent.blue())
+    };
+    // Finds the button: the accent pixels that appear when the pointer is over the card.
+    move_to(1.0, 1.0);
+    let before = shot();
+    let mut button = None;
+    'find: for y in (80..700).step_by(20) {
+        for x in (260..700).step_by(20) {
+            move_to(x as f32, y as f32);
+            let after = shot();
+            let new: Vec<usize> = (0..after.len())
+                .filter(|&i| near(&after[i]) && !near(&before[i]))
+                .collect();
+            if new.len() > 600 {
+                let mid = new.len() as u32;
+                let (sx, sy) = new.iter().fold((0u64, 0u64), |(a, b), &i| {
+                    (a + (i as u32 % w) as u64, b + (i as u32 / w) as u64)
+                });
+                button = Some(((sx / mid as u64) as f32, (sy / mid as u64) as f32));
+                break 'find;
+            }
+        }
+    }
+    let (bx, by) = button.expect("the play button shows when the card is hovered");
+    // Along the button, one pixel at a time: visible in every frame.
+    for step in 0..12 {
+        move_to(bx - 6.0 + step as f32, by);
+        let frame = shot();
+        let lit = (0..frame.len())
+            .filter(|&i| near(&frame[i]) && !near(&before[i]))
+            .count();
+        assert!(
+            lit > 600,
+            "step {step}: the play button is gone ({lit} pixels)"
+        );
+    }
+}
+
 #[test]
 #[ignore = "writes screenshots; run on demand"]
 fn ui_shots() {
@@ -136,9 +221,25 @@ fn ui_shots() {
         // The Tags dialog lists the targets' current tags too.
         app.set_dialog_tags(slint::ModelRc::new(slint::VecModel::from(choices)));
         app.set_dialog_count(3);
-        app.set_dialog_text("Party – 2026-11-05".into());
+        app.set_dialog_text("Queue – 2026-11-05".into());
         app.set_dialog_kind(kind.into());
         app.set_dialog_open(true);
+    }
+    // `player`: the home page with a track playing.
+    if which == "player" {
+        app.set_view("cards".into());
+        app.set_has_track(true);
+        app.set_playing(true);
+        app.set_track_title("Sample title".into());
+        app.set_track_artist("Sample artist".into());
+        app.set_quality_text(
+            std::env::var("SLATE_SHOTS_QUALITY")
+                .unwrap_or_default()
+                .into(),
+        );
+        app.set_position_text("1:11".into());
+        app.set_duration_text("4:08".into());
+        app.set_progress(0.3);
     }
     // `resume`: the player bar with a long track and its "Resume at" offer.
     if which == "resume" {
@@ -212,7 +313,8 @@ fn ui_shots() {
                     }
                     None if which.starts_with("dialog-")
                         || which.starts_with("lyrics-full")
-                        || which == "resume" => {}
+                        || which == "resume"
+                        || which == "player" => {}
                     None => app.set_view(which.as_str().into()),
                 }
                 save(

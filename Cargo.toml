@@ -10,7 +10,9 @@ authors = ["lullabyX", "SLATE Slint port contributors"]
 repository = "https://github.com/legendarylolo318-cloud/slate"
 publish = false
 
+# Builds on all cores. `lto = "fat"` with `codegen-units = 1` made the last step run on one
+# core for minutes and take 9 GB of memory; only the published builds do that (release.yml).
 [profile.release]
-lto = "fat"
-codegen-units = 1
+lto = false
+codegen-units = 16
 strip = true

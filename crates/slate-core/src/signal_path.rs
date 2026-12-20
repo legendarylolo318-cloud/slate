@@ -281,19 +281,6 @@ impl SignalPathTracker {
         self.emit(snap);
     }
 
-    pub fn clear_resample(&self) {
-        let snap = {
-            let mut s = self.state.lock_safe();
-            if s.resampled_from.is_none() && s.resampled_to.is_none() {
-                return;
-            }
-            s.resampled_from = None;
-            s.resampled_to = None;
-            s.clone()
-        };
-        self.emit(snap);
-    }
-
     pub fn clear_format_fallback(&self) {
         let snap = {
             let mut s = self.state.lock_safe();

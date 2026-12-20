@@ -367,8 +367,8 @@ fn vulkan_usable() -> bool {
 const RUNTIME_WORKERS: usize = 4;
 
 /// Blocking-pool threads at most. The busiest moment is a page of covers: up to
-/// `imgcache::MAX_FETCHES` (8) decodes at once, plus a cache write, a pipeline teardown and a
-/// share card or two; 16 leaves room for all of them, and a job past the cap waits its turn.
+/// `imgcache::MAX_FETCHES` (8) decodes at once, plus a cache write, a pipeline teardown or
+/// two; 16 leaves room for all of them, and a job past the cap waits its turn.
 const BLOCKING_THREADS: usize = 16;
 
 /// How long an idle blocking-pool thread lives (tokio's default is 10 s).
@@ -646,7 +646,6 @@ fn wire(window: &AppWindow, backend: &Backend) {
         .lyric_seek(usize::try_from(i).unwrap_or(0)));
     bind!(on_toggle_favorite, |b| b.toggle_current_favorite());
     bind!(on_lyrics_nudge, |b, d| b.lyrics_nudge(d));
-    bind!(on_party_react, |b, i| b.party_react(i));
     bind!(on_select_row, |b, i, c, s| b.select_row(i, c, s));
     bind!(on_select_all, |b| b.select_all());
     bind!(on_select_clear, |b| b.select_clear());
@@ -667,7 +666,6 @@ fn wire(window: &AppWindow, backend: &Backend) {
     bind!(on_toggle_hero_favorite, |b| b.toggle_hero_favorite());
     bind!(on_add_to_playlist, |b, t, u| b.add_to_playlist(t, &u));
     bind!(on_create_playlist, |b, t, n| b.create_playlist(t, &n));
-    bind!(on_import_playlist, |b| b.import_playlist());
     bind!(on_create_folder, |b, n| b.create_folder(&n));
     bind!(on_dialog_accepted, |b, k, t, x| b
         .dialog_accepted(&k, &t, &x));
@@ -694,8 +692,6 @@ fn wire(window: &AppWindow, backend: &Backend) {
     bind!(on_toggle_mute, |b| b.toggle_mute());
     bind!(on_seek, |b, f| b.seek(f));
     bind!(on_resume, |b| b.resume_accept());
-    bind!(on_alarm_snooze, |b| b.alarm_snooze());
-    bind!(on_alarm_stop, |b| b.alarm_stop());
     bind!(on_seek_relative, |b, d| b.seek_relative(d));
     bind!(on_set_volume, |b, v| b.set_volume(v));
 

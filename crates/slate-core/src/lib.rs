@@ -23,7 +23,6 @@ pub mod lyrics;
 pub mod lyrics_offset;
 pub mod media;
 pub mod queue;
-pub mod queue_link;
 pub mod startup;
 pub mod sync;
 pub mod theme;
@@ -44,7 +43,6 @@ pub mod discord_template;
 pub mod discord_ipc {
     pub type SlateDiscordClient = discord_rich_presence::DiscordIpcClient;
 }
-pub mod alarm;
 pub mod crossfeed;
 pub mod device_memory;
 pub mod embedded_config;
@@ -54,14 +52,10 @@ pub mod eq;
 pub mod error;
 pub mod http_util;
 pub mod idle_inhibit;
-pub mod import_lib;
 pub mod keymap;
 pub mod list_filter;
 pub mod logging;
 pub mod mcp;
-pub mod mpd;
-pub mod overlay;
-pub mod party;
 pub mod pipeline_probe;
 pub mod playlist_tools;
 pub mod proxy;
@@ -73,6 +67,7 @@ pub mod rate_gate;
 pub mod resume;
 pub mod scrobble;
 pub mod selection;
+pub mod settings_store;
 pub mod shuffle;
 pub mod signal_path;
 pub mod smart;
@@ -90,7 +85,7 @@ use cache::DiskCache;
 use crypto::Crypto;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -109,18 +104,6 @@ mod defaults {
     }
     pub fn mcp_port() -> u16 {
         5577
-    }
-    pub fn mpd_port() -> u16 {
-        6600
-    }
-    pub fn overlay_enabled() -> bool {
-        false
-    }
-    pub fn overlay_port() -> u16 {
-        5578
-    }
-    pub fn overlay_host() -> String {
-        "127.0.0.1".to_string()
     }
     pub fn max_quality() -> String {
         "HI_RES_LOSSLESS".to_string()
@@ -221,13 +204,6 @@ pub struct Settings {
     #[serde(default)]
     pub minimize_to_tray: bool,
     #[serde(default)]
-    pub decorations: bool,
-    /// One-shot flag: was the user migrated from native chrome to the
-    /// custom React titlebar? `false` (or missing) on existing installs
-    /// triggers a silent flip of `decorations` to `false` at startup.
-    #[serde(default)]
-    pub titlebar_migration_v1: bool,
-    #[serde(default)]
     pub volume_normalization: bool,
     #[serde(default)]
     pub exclusive_mode: bool,
@@ -240,17 +216,6 @@ pub struct Settings {
     /// Smarter shuffle: avoid the same artist, then album, back to back. Off by default.
     #[serde(default)]
     pub smart_shuffle: bool,
-    /// MPD protocol server for MPD clients (off by default).
-    #[serde(default)]
-    pub mpd_enabled: bool,
-    #[serde(default = "defaults::mpd_port")]
-    pub mpd_port: u16,
-    /// Listen on every interface (needs a password) instead of this computer only.
-    #[serde(default)]
-    pub mpd_lan: bool,
-    /// MPD `password`; required for LAN, empty (none) is allowed on this computer only.
-    #[serde(default)]
-    pub mpd_password: crate::mpd::Secret,
     /// Shuffle albums (tracks stay together in album order) instead of single tracks.
     #[serde(default)]
     pub album_shuffle: bool,
@@ -317,12 +282,6 @@ pub struct Settings {
     /// Let an agent DJ: wait for it to refill the queue before the autoplay radio.
     #[serde(default)]
     pub mcp_agent_dj: bool,
-    #[serde(default = "defaults::overlay_enabled")]
-    pub overlay_enabled: bool,
-    #[serde(default = "defaults::overlay_port")]
-    pub overlay_port: u16,
-    #[serde(default = "defaults::overlay_host")]
-    pub overlay_host: String,
     /// Report plays to TIDAL (Recently Played). On by default; disable in
     /// Settings → Scrobbling.
     #[serde(default = "defaults::yes")]
@@ -342,18 +301,12 @@ impl Default for Settings {
             client_secret: String::new(),
             auth_method: AuthMethod::default(),
             minimize_to_tray: false,
-            decorations: false,
-            titlebar_migration_v1: true,
             volume_normalization: false,
             exclusive_mode: false,
             exclusive_device: None,
             bit_perfect: false,
             gapless: true,
             smart_shuffle: false,
-            mpd_enabled: false,
-            mpd_port: 6600,
-            mpd_lan: false,
-            mpd_password: Default::default(),
             album_shuffle: false,
             hide_explicit: false,
             hide_ai: false,
@@ -378,9 +331,6 @@ impl Default for Settings {
             mcp_read_only: false,
             mcp_ask_destructive: true,
             mcp_agent_dj: false,
-            overlay_enabled: false,
-            overlay_port: 5578,
-            overlay_host: "127.0.0.1".to_string(),
             report_plays: true,
             dj: crate::dj::DjSettings::default(),
         }
@@ -403,12 +353,11 @@ pub struct AppState {
     /// installed mid-session becomes visible, which is why those refusals say
     /// to restart. Read it through `host_caps()`.
     pub host_caps: std::sync::Mutex<crate::proxy::HostCaps>,
-    pub settings_path: PathBuf,
+    pub settings: Arc<settings_store::SettingsStore>,
     pub cache_dir: PathBuf,
     pub disk_cache: DiskCache,
     pub crypto: Arc<Crypto>,
     pub minimize_to_tray: AtomicBool,
-    pub decorations: AtomicBool,
     pub volume_normalization: AtomicBool,
     pub exclusive_mode: AtomicBool,
     pub bit_perfect: AtomicBool,
@@ -439,15 +388,7 @@ pub struct AppState {
     pub mcp_active: std::sync::atomic::AtomicBool,
     /// Server-side state (log, approvals, subscribers); exists only while the server runs.
     pub mcp_rt: std::sync::RwLock<Option<Arc<crate::mcp::runtime::Runtime>>>,
-    pub overlay_state: crate::overlay::OverlayStateRef,
-    pub overlay_handle: Mutex<Option<crate::overlay::OverlayHandle>>,
     pub signal_path: Arc<SignalPathTracker>,
-    /// The running MPD server; `None` (no socket, no task) unless it is switched on.
-    pub mpd_handle: Mutex<Option<crate::mpd::server::Handle>>,
-    /// How the MPD server reaches the player; set once by the app.
-    pub mpd_host: std::sync::OnceLock<Arc<dyn crate::mpd::Host>>,
-    /// True only while the MPD server runs; app hooks check this before doing any work.
-    pub mpd_active: AtomicBool,
 }
 
 /// Evaluates a smart playlist for the MCP tools: id → (name, tracks) or a message.
@@ -486,21 +427,12 @@ pub fn now_secs() -> u64 {
 /// refresh, including the automatic one after a 401 — without it the stored
 /// access token stays stale and each launch burns a 401 before the first
 /// request succeeds.
-fn persist_auth_tokens(path: &Path, crypto: &Crypto, tokens: &AuthTokens) {
-    let mut settings = fs::read(path)
-        .ok()
-        .and_then(|data| crypto.decrypt(&data).ok())
-        .and_then(|plain| serde_json::from_slice::<Settings>(&plain).ok())
-        .unwrap_or_default();
-    settings.auth_tokens = Some(tokens.clone());
-
-    let write = || -> Result<(), SlateError> {
-        let json = serde_json::to_string_pretty(&settings)?;
-        let encrypted = crypto.encrypt(json.as_bytes())?;
-        fs::write(path, encrypted)?;
-        Ok(())
-    };
-    if let Err(e) = write() {
+fn persist_auth_tokens(store: &settings_store::SettingsStore, tokens: &AuthTokens) {
+    let saved = store.edit().and_then(|mut s| {
+        s.auth_tokens = Some(tokens.clone());
+        s.save()
+    });
+    if let Err(e) = saved {
         log::warn!("Failed to persist refreshed auth tokens: {e}");
     }
 }
@@ -529,31 +461,17 @@ impl AppState {
 
         let disk_cache = DiskCache::new(&cache_dir, crypto.clone());
 
-        // Load preferences from saved settings (decrypt if needed)
-        let mut saved = fs::read(&settings_path)
-            .ok()
-            .and_then(|data| crypto.decrypt(&data).ok())
-            .and_then(|plain| String::from_utf8(plain).ok())
-            .and_then(|s| serde_json::from_str::<Settings>(&s).ok());
+        let settings = Arc::new(settings_store::SettingsStore::new(
+            settings_path,
+            crypto.clone(),
+        ));
+        settings.encrypt_plaintext();
 
-        // One-shot custom-titlebar migration: existing installs had
-        // `decorations: true` (native GTK chrome); silent-flip to false so
-        // the custom React titlebar is shown by default. The toggle in
-        // Settings remains as an escape hatch.
-        if let Some(ref mut s) = saved {
-            if !s.titlebar_migration_v1 {
-                log::info!("[migration] custom-titlebar v1: flipping decorations to false");
-                s.decorations = false;
-                s.titlebar_migration_v1 = true;
-                if let Ok(json) = serde_json::to_string_pretty(s) {
-                    if let Ok(encrypted) = crypto.encrypt(json.as_bytes()) {
-                        if let Err(e) = fs::write(&settings_path, encrypted) {
-                            log::warn!("[migration] failed to persist titlebar_migration_v1: {e}");
-                        }
-                    }
-                }
-            }
-        }
+        // Load preferences from saved settings
+        let mut saved = settings.read().unwrap_or_else(|e| {
+            log::error!("settings are unreadable, starting with defaults: {e}");
+            None
+        });
 
         // One-shot proxy migration. A pre-branch install can hold an enabled
         // proxy with no host or a zero port, which the old client builder read
@@ -566,37 +484,17 @@ impl AppState {
                     "[migration] proxy was enabled with no host or port; disabling it \
                      so the app is not blocked by settings a previous version accepted"
                 );
-                if let Ok(json) = serde_json::to_string_pretty(s) {
-                    if let Ok(encrypted) = crypto.encrypt(json.as_bytes()) {
-                        if let Err(e) = fs::write(&settings_path, encrypted) {
-                            log::warn!("[migration] failed to persist the proxy migration: {e}");
-                        }
-                    }
-                }
-            }
-        }
-
-        // Eager migration: if settings exist but aren't encrypted, re-save encrypted
-        if settings_path.exists() {
-            if let Ok(raw) = fs::read(&settings_path) {
-                if !crypto::is_encrypted(&raw) {
-                    if let Some(ref settings) = saved {
-                        if let Ok(json) = serde_json::to_string_pretty(settings) {
-                            if let Ok(encrypted) = crypto.encrypt(json.as_bytes()) {
-                                if let Err(e) = fs::write(&settings_path, encrypted) {
-                                    log::warn!("Failed to migrate settings to encrypted: {e}");
-                                } else {
-                                    log::info!("Migrated settings.json to encrypted format");
-                                }
-                            }
-                        }
-                    }
+                let written = settings.edit().and_then(|mut e| {
+                    e.proxy = s.proxy.clone();
+                    e.save()
+                });
+                if let Err(e) = written {
+                    log::warn!("[migration] failed to persist the proxy migration: {e}");
                 }
             }
         }
 
         let minimize_to_tray = saved.as_ref().map(|s| s.minimize_to_tray).unwrap_or(false);
-        let decorations = saved.as_ref().map(|s| s.decorations).unwrap_or(false);
         let volume_normalization = saved
             .as_ref()
             .map(|s| s.volume_normalization)
@@ -694,10 +592,9 @@ impl AppState {
 
         let mut tidal_client = TidalClient::new(proxied_http.clone());
         tidal_client.set_token_persist({
-            let settings_path = settings_path.clone();
-            let crypto = Arc::clone(&crypto);
+            let settings = Arc::clone(&settings);
             Arc::new(move |tokens: &AuthTokens| {
-                persist_auth_tokens(&settings_path, &crypto, tokens);
+                persist_auth_tokens(&settings, tokens);
             })
         });
 
@@ -707,12 +604,11 @@ impl AppState {
             tidal_client: crate::tidal_api::ClientCell::new(tidal_client),
             proxied_http,
             host_caps: std::sync::Mutex::new(host_caps),
-            settings_path,
+            settings,
             cache_dir,
             disk_cache,
             crypto,
             minimize_to_tray: AtomicBool::new(minimize_to_tray),
-            decorations: AtomicBool::new(decorations),
             volume_normalization: AtomicBool::new(volume_normalization),
             exclusive_mode: AtomicBool::new(exclusive_mode),
             bit_perfect: AtomicBool::new(bit_perfect),
@@ -735,15 +631,7 @@ impl AppState {
             smart_bridge: std::sync::OnceLock::new(),
             mcp_active: std::sync::atomic::AtomicBool::new(false),
             mcp_rt: std::sync::RwLock::new(None),
-            overlay_state: {
-                let (s, _rx, _theme_rx) = crate::overlay::new_state();
-                s
-            },
-            overlay_handle: Mutex::new(None),
             signal_path,
-            mpd_handle: Mutex::new(None),
-            mpd_host: std::sync::OnceLock::new(),
-            mpd_active: AtomicBool::new(false),
         })
     }
 
@@ -779,18 +667,19 @@ impl AppState {
         *caps = probed;
     }
 
+    /// The saved settings, or `None` when there are none or they cannot be read.
     pub fn load_settings(&self) -> Option<Settings> {
-        let data = fs::read(&self.settings_path).ok()?;
-        let plain = self.crypto.decrypt(&data).ok()?;
-        let text = String::from_utf8(plain).ok()?;
-        serde_json::from_str(&text).ok()
+        self.settings.read().ok().flatten()
     }
 
-    pub fn save_settings(&self, settings: &Settings) -> Result<(), SlateError> {
-        let json = serde_json::to_string_pretty(settings)?;
-        let encrypted = self.crypto.encrypt(json.as_bytes())?;
-        write_atomic(&self.settings_path, &encrypted)?;
-        Ok(())
+    /// Starts a change to the settings; see [`settings_store::SettingsStore::edit`].
+    pub fn edit_settings(&self) -> Result<settings_store::SettingsEdit<'_>, SlateError> {
+        self.settings.edit()
+    }
+
+    /// [`edit_settings`](Self::edit_settings) for a sign-in.
+    pub fn edit_settings_or_reset(&self) -> Result<settings_store::SettingsEdit<'_>, SlateError> {
+        self.settings.edit_or_reset()
     }
 
     // ---- Persistent state (not cache — survives restarts) ----

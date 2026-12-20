@@ -1,5 +1,5 @@
 import { Theme, Motion } from "theme.slint";
-import { CardItem, CardRow, QueueRow, LyricLine, PartyState } from "types.slint";
+import { CardItem, CardRow, QueueRow, LyricLine } from "types.slint";
 import { IconButton, Button, Segmented } from "widgets.slint";
 import { ListView } from "std-widgets.slint";
 import { Dnd } from "dnd.slint";
@@ -17,7 +17,10 @@ component Card inherits Rectangle {
     width: Dim.card-w;
     height: Dim.card-h;
     border-radius: 8px;
-    background: ta.has-hover ? Theme.surface : transparent;
+    // The play button lies over `ta` and takes the hover from it: both count, or the button
+    // hides under the pointer, the card is hovered again, and so on (a flicker).
+    property <bool> hovered: ta.has-hover || pt.has-hover;
+    background: root.hovered ? Theme.surface : transparent;
     VerticalLayout {
         padding: 8px;
         spacing: 6px;
@@ -37,28 +40,16 @@ component Card inherits Rectangle {
                 vertical-alignment: center;
             }
             Image { source: root.item.cover; width: parent.width; height: parent.height; image-fit: ImageFit.cover; }
-            if root.item.kind != "artist": Rectangle {
+            Rectangle {
                 x: parent.width - 48px;
                 y: parent.height - 48px;
                 width: 40px;
                 height: 40px;
                 border-radius: 20px;
                 background: pt.has-hover ? Theme.accent.brighter(0.2) : Theme.accent;
-                visible: ta.has-hover;
+                visible: root.hovered && root.item.kind != "artist";
                 Text { text: "▶"; color: Theme.on-accent; horizontal-alignment: center; vertical-alignment: center; }
                 pt := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.play(); } }
-            }
-            // In a party, a search result can be sent to the host instead of played.
-            if root.item.kind == "track" && PartyState.can-suggest: Rectangle {
-                x: parent.width - 40px;
-                y: 8px;
-                width: 32px;
-                height: 32px;
-                border-radius: 16px;
-                background: st.has-hover ? Theme.accent.brighter(0.2) : Theme.accent;
-                visible: ta.has-hover || st.has-hover;
-                Text { text: "＋"; color: Theme.on-accent; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-                st := TouchArea { mouse-cursor: MouseCursor.pointer; clicked => { root.suggest(); } }
             }
         }
         Text { text: root.item.title; color: Theme.text; font-weight: 600; overflow: elide; horizontal-alignment: root.item.kind == "artist" ? TextHorizontalAlignment.center : TextHorizontalAlignment.left; }
@@ -238,7 +229,6 @@ export component QueuePanel inherits Rectangle {
                         }
                         MenuItem { title: "Save queue as playlist"; activated => { root.menu("save-playlist"); } }
                         MenuItem { title: "Queue snapshots…"; activated => { root.menu("snapshots"); } }
-                        MenuItem { title: "Copy queue link"; activated => { root.menu("copy-link"); } }
                         MenuItem { title: "Stop after this track"; checked: root.stop-after; enabled: root.now-title != ""; activated => { root.menu("stop-after"); } }
                     }
                 }
@@ -253,7 +243,7 @@ export component QueuePanel inherits Rectangle {
             for r[i] in root.rows: Rectangle {
                 height: 44px;
                 border-radius: 6px;
-                background: r.selected ? Theme.accent.with-alpha(0.22) : (qa.has-hover ? Theme.surface-raised : transparent);
+                background: r.selected ? Theme.accent.with-alpha(0.22) : (qa.has-hover || rm.has-hover ? Theme.surface-raised : transparent);
                 HorizontalLayout {
                     padding-left: 8px;
                     spacing: 6px;
@@ -263,7 +253,7 @@ export component QueuePanel inherits Rectangle {
                         Text { text: r.title; color: Theme.text; overflow: elide; }
                         Text { text: (r.manual ? "Added · " : "") + r.artist; color: Theme.text-muted; font-size: 11px; overflow: elide; }
                     }
-                    IconButton { accessible-label: "Remove from queue"; icon: @image-url("icons/close.svg"); side: 28px; visible: qa.has-hover; clicked => { root.remove(i); } }
+                    rm := IconButton { accessible-label: "Remove from queue"; icon: @image-url("icons/close.svg"); side: 28px; visible: qa.has-hover || self.has-hover; clicked => { root.remove(i); } }
                 }
                 DragArea {
                     data: Dnd.make("queue:" + i);
@@ -289,7 +279,6 @@ export component QueuePanel inherits Rectangle {
                         if r.selected && root.selection-size > 1: MenuItem { title: "Remove " + root.selection-size + " tracks from the queue"; activated => { root.sel-action("sel-remove"); } }
                         if r.selected && root.selection-size > 1: MenuItem { title: "Play " + root.selection-size + " tracks next"; activated => { root.sel-action("sel-next"); } }
                         if r.selected && root.selection-size > 1: MenuItem { title: "Add " + root.selection-size + " tracks to playlist…"; activated => { root.sel-action("sel-playlist"); } }
-                        if r.selected && root.selection-size > 1 && PartyState.can-suggest: MenuItem { title: "Suggest to party"; activated => { root.sel-action("sel-suggest"); } }
                         if r.selected && root.selection-size > 1: MenuItem { title: "Tags… (" + root.selection-size + " tracks)"; activated => { root.sel-action("sel-tags"); } }
                         if r.selected && root.selection-size > 1: MenuItem { title: "Clear selection"; activated => { root.sel-action("sel-clear"); } }
                         if !(r.selected && root.selection-size > 1): MenuItem { title: "Play"; activated => { root.play(i); } }
@@ -298,14 +287,6 @@ export component QueuePanel inherits Rectangle {
                         if !(r.selected && root.selection-size > 1): MenuItem { title: "Go to artist"; activated => { root.go(i, "artist"); } }
                         if !(r.selected && root.selection-size > 1): MenuItem { title: "Tags…"; activated => { root.go(i, "tags"); } }
                         if !(r.selected && root.selection-size > 1): MenuItem { title: "Copy link"; activated => { root.go(i, "copy-link"); } }
-                        if !(r.selected && root.selection-size > 1): MenuItem { title: "Copy share card"; activated => { root.go(i, "share-card"); } }
-                        if !(r.selected && root.selection-size > 1): Menu {
-                            title: "Share card theme";
-                            MenuItem { title: "Dark"; activated => { root.go(i, "share-card:dark"); } }
-                            MenuItem { title: "Light"; activated => { root.go(i, "share-card:light"); } }
-                            MenuItem { title: "Album colour"; activated => { root.go(i, "share-card:album"); } }
-                            MenuItem { title: "Minimal"; activated => { root.go(i, "share-card:minimal"); } }
-                        }
                         if !(r.selected && root.selection-size > 1): MenuItem { title: "Remove from queue"; activated => { root.remove(i); } }
                     }
                 }

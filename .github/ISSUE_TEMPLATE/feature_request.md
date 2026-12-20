@@ -1,11 +1,11 @@
 ---
 name: Feature request
-about: Suggest an idea or improvement for SONE
+about: Suggest an idea or improvement for Slate
 title: '[Feature] '
 labels: enhancement
 ---
 
-Got an idea for SONE? Let's hear it.
+Got an idea for Slate? Let's hear it.
 
 ## What's the problem you're trying to solve?
 
@@ -25,4 +25,4 @@ Got an idea for SONE? Let's hear it.
 
 ## One last thing
 
-- [ ] I had a quick look through [existing issues](https://github.com/lullabyX/sone/issues?q=is%3Aissue) and didn't see this one already suggested.
+- [ ] I had a quick look through [existing issues](https://github.com/legendarylolo318-cloud/slate/issues?q=is%3Aissue) and didn't see this one already suggested.

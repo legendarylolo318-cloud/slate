@@ -802,37 +802,4 @@ mod tests {
             b.audio_quality.as_ref().unwrap()
         ));
     }
-
-    #[test]
-    fn the_party_wire_carries_ids_not_tracks() {
-        // Guests and hosts exchange ids (and a few display strings in `RequestTrack`); the queue's
-        // track shape never crosses the wire, so the compact track cannot change what a 1.6 peer
-        // reads. This pins that: the party code must not depend on the queue's track.
-        for file in ["proto.rs", "requests.rs", "net.rs"] {
-            let src = std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .join("src/party")
-                    .join(file),
-            )
-            .expect("source");
-            let code = src.split("#[cfg(test)]").next().unwrap_or("");
-            assert!(
-                !code.contains("queue::Track") && !code.contains("track::Track"),
-                "{file} must not use the queue's Track"
-            );
-        }
-        let m = crate::party::proto::HostMsg::Track {
-            id: 9,
-            position_ms: 1,
-            playing: true,
-            at_ms: 2,
-        };
-        assert_eq!(
-            serde_json::to_value(&m).expect("json"),
-            serde_json::to_value(
-                json!({ "t": "track", "id": 9, "position_ms": 1, "playing": true, "at_ms": 2 })
-            )
-            .expect("json"),
-        );
-    }
 }

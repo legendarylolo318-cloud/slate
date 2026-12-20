@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use slate_core::commands::{auth, playback};
+use slate_core::commands::{auth, playback, utility};
 use slate_core::controller::{Controller, Outcome, PlayFailure};
 use slate_core::queue::{Repeat, Track};
 use slate_core::{AppHandle, AppState, EventSink, Events};
@@ -39,15 +39,28 @@ pub(crate) struct Shared {
     pre_mute: AtomicU32,
     /// Latest position in seconds, as `f32` bits.
     pub(crate) position: AtomicU32,
+    /// Where a seek or a track start just put playback, until the player reports it.
+    position_target: Mutex<Option<(f32, std::time::Instant)>>,
     controller: OnceLock<Arc<Controller>>,
     /// Set once the backend exists; invoked when a track ends by itself.
     on_finished: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Invoked when playback broke off.
+    on_audio_error: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Where the playing track broke off, (track id, seconds): Play goes on from there.
+    broke_off: Mutex<Option<(u64, f32)>>,
+    /// The spot Play last went on from after a break. Ending there again means the stream
+    /// really is that short.
+    went_on_from: Mutex<Option<(u64, f32)>>,
+    /// What the system is asked for: (stay awake, keep the screen on).
+    keep_awake: tokio::sync::watch::Sender<(bool, bool)>,
+    /// Full-screen player or lyrics on show, as of the last position tick.
+    fullscreen: AtomicBool,
     on_theme_file: OnceLock<Box<dyn Fn(serde_json::Value) + Send + Sync>>,
     on_advanced: OnceLock<Box<dyn Fn(serde_json::Value) + Send + Sync>>,
     on_dj_branch: OnceLock<Box<dyn Fn(serde_json::Value) + Send + Sync>>,
     /// MCP playback tools (`mcp:*` events).
     on_mcp: OnceLock<McpHandler>,
-    /// The playing track, for the MCP server and the OBS overlay.
+    /// The playing track, for the MCP server.
     pub(crate) now: Mutex<Option<crate::remote::NowInfo>>,
     #[cfg(target_os = "linux")]
     tray: tokio::sync::Mutex<Option<crate::platform::tray::TrayHandle>>,
@@ -66,13 +79,6 @@ pub(crate) struct Shared {
     pub(crate) update: Mutex<Option<(String, String)>>,
     /// Bumped on every volume change so only the last of a drag is persisted.
     pub(crate) volume_seq: AtomicU64,
-    /// Bumped when sign-out starts: work begun before it (an import's matching, a queue link
-    /// loading) checks it before it shows or changes anything.
-    pub(crate) account_epoch: AtomicU64,
-    /// The volume (0..1) as `f32` bits, for the MPD server.
-    pub(crate) volume: AtomicU32,
-    /// A status read for MPD clients is already scheduled.
-    pub(crate) mpd_pending: AtomicBool,
     /// The music video open in the player, 0 when none.
     pub(crate) video_id: AtomicU64,
     /// Linux: the task holding the global-shortcuts portal session.
@@ -90,6 +96,79 @@ impl Shared {
 
     pub(crate) fn duration(&self) -> f32 {
         f32::from_bits(self.duration.load(Ordering::Relaxed))
+    }
+
+    /// A seek or a track start moved playback to `secs`.
+    fn expect_position(&self, secs: f32) {
+        let mut target = self
+            .position_target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *target = Some((secs, std::time::Instant::now()));
+    }
+
+    /// The position to show for one polled from the player; see [`settle`].
+    fn settled_position(&self, polled: f32) -> f32 {
+        let mut target = self
+            .position_target
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let expected = target.map(|(secs, at)| (secs, at.elapsed().as_secs_f32()));
+        let last = f32::from_bits(self.position.load(Ordering::Relaxed));
+        let (shown, settled) = settle(polled, last, expected);
+        if settled {
+            *target = None;
+        }
+        shown
+    }
+}
+
+/// How long a seek may take to show up in the polled position.
+const SEEK_SETTLE_SECS: f32 = 3.0;
+
+/// The position to show, and whether the expected one (`(seconds, age)`) is done with.
+///
+/// While the player prerolls after a seek or a track change it still reports the old
+/// position, or 0 when it has none to give. Shown as they are, those made the seek bar jump
+/// back and forth.
+fn settle(polled: f32, last: f32, expected: Option<(f32, f32)>) -> (f32, bool) {
+    if let Some((secs, age)) = expected {
+        if age < SEEK_SETTLE_SECS && !(secs - 1.5..=secs + age + 1.5).contains(&polled) {
+            return (secs, false);
+        }
+        return (polled, true);
+    }
+    if polled <= 0.0 {
+        return (last, true);
+    }
+    (polled, true)
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::settle;
+
+    #[test]
+    fn a_seek_holds_until_the_player_gets_there() {
+        // Still at the old position, or nothing to report: the target stays.
+        assert_eq!(settle(10.0, 120.0, Some((120.0, 0.2))), (120.0, false));
+        assert_eq!(settle(0.0, 120.0, Some((120.0, 0.4))), (120.0, false));
+        // There, and playing on.
+        assert_eq!(settle(120.6, 120.0, Some((120.0, 0.7))), (120.6, true));
+        // A seek that never happened does not hold the bar for ever.
+        assert_eq!(settle(13.0, 120.0, Some((120.0, 3.5))), (13.0, true));
+    }
+
+    #[test]
+    fn a_new_track_never_shows_the_end_of_the_last_one() {
+        assert_eq!(settle(241.0, 0.0, Some((0.0, 0.3))), (0.0, false));
+        assert_eq!(settle(0.5, 0.0, Some((0.0, 0.5))), (0.5, true));
+    }
+
+    #[test]
+    fn a_missing_position_keeps_the_last_one() {
+        assert_eq!(settle(0.0, 42.0, None), (42.0, true));
+        assert_eq!(settle(43.0, 42.5, None), (43.0, true));
     }
 }
 
@@ -115,6 +194,9 @@ impl EventSink for UiSink {
                 let detail = payload.get("message").and_then(|m| m.as_str());
                 let msg = audio_error_text(kind, detail);
                 self.shared.set_playing(false);
+                if let Some(cb) = self.shared.on_audio_error.get() {
+                    cb();
+                }
                 let _ = self.ui.upgrade_in_event_loop(move |w| {
                     w.set_error(msg.into());
                     w.set_playing(false);
@@ -216,7 +298,12 @@ impl Backend {
         let _ = backend
             .shared
             .on_finished
-            .set(Box::new(move || finished.advance(false)));
+            .set(Box::new(move || finished.track_ended()));
+        let broken = backend.clone();
+        let _ = backend
+            .shared
+            .on_audio_error
+            .set(Box::new(move || broken.playback_broke_off()));
         let advanced = backend.clone();
         let _ = backend
             .shared
@@ -290,17 +377,13 @@ impl Backend {
                 slate_core::controller::ContentPrefs::hiding(hide_explicit, hide_ai);
             crate::library::set_content_hide(content_prefs);
             let volume = state.load_settings().map(|s| s.volume).unwrap_or(1.0);
-            this.shared
-                .volume
-                .store(volume.to_bits(), Ordering::Relaxed);
             this.ui(move |w| w.set_volume(volume));
             // Settings → General "Start at half volume": set once here, before anything plays;
-            // later changes (slider, keys, MPRIS, MPD) are left alone for the session.
+            // later changes (slider, keys, MPRIS) are left alone for the session.
             let prefs = crate::uiprefs::UiPrefs::load();
             crate::device_memory::set_enabled(prefs.device_memory);
             #[cfg(target_os = "linux")]
             crate::platform::track_notify::set_enabled(prefs.track_notifications);
-            crate::alarm::note_armed_pref(prefs.alarm_armed);
             // Off (the default) asks nothing and changes nothing.
             if prefs.reduce_motion != 0 {
                 this.apply_motion(prefs.reduce_motion);
@@ -339,11 +422,6 @@ impl Backend {
                 Err(e) => tracing::warn!("queue restore failed: {}", e.log_safe()),
             }
             let _ = this.shared.controller.set(Arc::clone(&controller));
-            // The MPD server (off unless switched on) drives the player through this.
-            let _ = state
-                .mpd_host
-                .set(crate::mpd_host::AppMpd::new(this.clone()));
-            slate_core::commands::mpd::mpd_start_if_enabled(&state).await;
             // Lets the MCP tools evaluate a smart playlist (only called when an agent asks).
             let for_mcp = this.clone();
             let _ = state.smart_bridge.set(Arc::new(move |id: String| {
@@ -376,9 +454,20 @@ impl Backend {
     fn spawn_ticker(&self) {
         let this = self.clone();
         self.rt.spawn(async move {
+            let mut wanted = this.shared.keep_awake.subscribe();
+            while wanted.changed().await.is_ok() {
+                let (awake, screen) = *wanted.borrow_and_update();
+                if let Some(state) = this.state() {
+                    utility::keep_awake(&state, awake, screen).await;
+                }
+            }
+        });
+        let this = self.clone();
+        self.rt.spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_millis(500));
             loop {
                 if !this.shared.playing.load(Ordering::Relaxed) {
+                    this.keep_awake(false, false);
                     // A stored permit from an earlier start only costs one
                     // extra pass through this check.
                     this.shared.playing_changed.notified().await;
@@ -390,9 +479,11 @@ impl Backend {
                     continue;
                 }
                 let Some(state) = this.state() else { continue };
-                let Ok(pos) = playback::get_playback_position(&state).await else {
+                let Ok(polled) = playback::get_playback_position(&state).await else {
                     continue;
                 };
+                let pos = this.shared.settled_position(polled);
+                this.keep_awake(true, this.shared.fullscreen.load(Ordering::Relaxed));
                 this.shared.position.store(pos.to_bits(), Ordering::Relaxed);
                 this.resume_dismiss_if_past(pos);
                 // Crossfade: near the end of a track the next one may start as a fade.
@@ -402,7 +493,7 @@ impl Backend {
                         continue;
                     }
                 }
-                this.publish_now(false);
+                this.publish_now();
                 this.update_lyric_position(pos);
                 let dur = this.shared.duration();
                 let progress = if dur > 0.0 {
@@ -411,11 +502,23 @@ impl Backend {
                     0.0
                 };
                 let text = images::format_time(pos);
+                let shared = Arc::clone(&this.shared);
                 this.ui(move |w| {
+                    let full = w.get_fullscreen() || w.get_lyrics_full();
+                    shared.fullscreen.store(full, Ordering::Relaxed);
                     w.set_progress(progress);
                     w.set_position_text(text.into());
                 });
             }
+        });
+    }
+
+    /// Asks the system not to suspend (and with `screen` not to blank) until told otherwise.
+    pub(crate) fn keep_awake(&self, awake: bool, screen: bool) {
+        self.shared.keep_awake.send_if_modified(|w| {
+            let changed = *w != (awake, screen);
+            *w = (awake, screen);
+            changed
         });
     }
 
@@ -526,7 +629,6 @@ impl Backend {
     }
 
     pub fn logout(&self) {
-        self.shared.account_epoch.fetch_add(1, Ordering::SeqCst);
         self.cancel_bulk();
         let this = self.clone();
         self.rt.spawn(async move {
@@ -536,9 +638,6 @@ impl Backend {
             QUEUE_SAVE.cancel();
             crate::resume::forget();
             crate::device_memory::forget();
-            crate::alarm::forget();
-            crate::service_import::forget();
-            crate::queue_link::forget();
             if let Some(ctl) = this.controller() {
                 ctl.stop_saving().await;
             }
@@ -553,8 +652,6 @@ impl Backend {
                 ctl.clear_queue().await;
                 ctl.forget_undo();
             }
-            #[cfg(feature = "party")]
-            crate::party_set::reset();
             this.ui(|w| {
                 w.set_has_track(false);
                 w.set_playing(false);
@@ -580,6 +677,11 @@ impl Backend {
         match outcome {
             Outcome::Playing(track) => {
                 self.shared.loaded.store(true, Ordering::Relaxed);
+                for slot in [&self.shared.broke_off, &self.shared.went_on_from] {
+                    if let Ok(mut s) = slot.lock() {
+                        *s = None;
+                    }
+                }
                 self.show_track(&track, true);
                 #[cfg(target_os = "linux")]
                 self.track_notification(&track);
@@ -592,6 +694,8 @@ impl Backend {
                 self.ui(move |w| w.set_quality_text(quality.into()));
             }
             Outcome::Restarted => {
+                self.shared.position.store(0, Ordering::Relaxed);
+                self.shared.expect_position(0.0);
                 self.ui(|w| {
                     w.set_progress(0.0);
                     w.set_position_text("0:00".into());
@@ -684,11 +788,7 @@ impl Backend {
 
     fn set_playing(&self, playing: bool) {
         self.shared.set_playing(playing);
-        self.party_state_changed(
-            f32::from_bits(self.shared.position.load(Ordering::Relaxed)),
-            playing,
-        );
-        self.publish_now(true);
+        self.publish_now();
         self.ui(move |w| w.set_playing(playing));
         if let Some(state) = self.state() {
             let pos = f32::from_bits(self.shared.position.load(Ordering::Relaxed));
@@ -721,7 +821,6 @@ impl Backend {
         self.shared.current_id.store(track.id, Ordering::Relaxed);
         self.resume_track_changed(left, (track.id, track.duration_secs()));
         self.device_check();
-        self.party_track_changed(track, last_position);
         self.refresh_favorite_ui();
         self.load_lyrics(track.id);
         let title = track.title().to_string();
@@ -814,9 +913,9 @@ impl Backend {
             w.set_progress(0.0);
             w.set_has_track(true);
             w.set_playing(playing);
-            w.set_track_cover(Image::default());
         });
         if cover.is_none() {
+            self.ui(|w| w.set_track_cover(Image::default()));
             self.clear_tint(track.id);
         }
         let track_id = track.id;
@@ -830,12 +929,30 @@ impl Backend {
     }
 
     async fn load_cover(&self, state: Arc<AppState>, track_id: u64, url: String) {
-        match self.images.get(&state, &url).await {
+        let mut fetch = std::pin::pin!(self.images.get(&state, &url));
+        // The previous cover stays until this one is here, so a track change does not flash
+        // an empty square; only a slow download clears it.
+        let px = match tokio::time::timeout(Duration::from_millis(600), &mut fetch).await {
+            Ok(px) => px,
+            Err(_) => {
+                if self.current_track_id() == Some(track_id) {
+                    self.ui(|w| w.set_track_cover(Image::default()));
+                }
+                fetch.await
+            }
+        };
+        if self.current_track_id() != Some(track_id) {
+            return;
+        }
+        match px {
             Some(px) => {
                 self.cover_arrived(track_id, px.clone());
                 self.ui(move |w| w.set_track_cover(px.into_image()));
             }
-            None => self.clear_tint(track_id),
+            None => {
+                self.ui(|w| w.set_track_cover(Image::default()));
+                self.clear_tint(track_id);
+            }
         }
     }
 
@@ -872,6 +989,57 @@ impl Backend {
 
     pub fn next(&self) {
         self.advance(true);
+    }
+
+    /// The player reached the end of the stream.
+    fn track_ended(&self) {
+        let id = self.shared.current_id.load(Ordering::Relaxed);
+        let pos = f32::from_bits(self.shared.position.load(Ordering::Relaxed));
+        // In normal mode the engine watches for this itself and sends `audio-error`.
+        let unwatched = self.state().is_some_and(|s| {
+            s.exclusive_mode.load(Ordering::Relaxed) || s.bit_perfect.load(Ordering::Relaxed)
+        });
+        let preview = self
+            .controller()
+            .and_then(|c| c.stream_info())
+            .is_some_and(|i| i.asset_presentation.as_deref() == Some("PREVIEW"));
+        let again = self
+            .shared
+            .went_on_from
+            .lock()
+            .is_ok_and(|w| w.is_some_and(|(track, from)| track == id && pos - from < 5.0));
+        if unwatched && !preview && !again && broke_off_early(pos, self.shared.duration()) {
+            self.shared.set_playing(false);
+            self.playback_broke_off();
+            let msg = audio_error_text("interrupted", None);
+            self.ui(move |w| {
+                w.set_error(msg.into());
+                w.set_playing(false);
+            });
+            return;
+        }
+        self.advance(false);
+    }
+
+    /// Playback failed or the stream broke off. The pipeline goes, and with it the audio
+    /// device; Play starts the same track again from where it was.
+    fn playback_broke_off(&self) {
+        let id = self.shared.current_id.load(Ordering::Relaxed);
+        let pos = f32::from_bits(self.shared.position.load(Ordering::Relaxed));
+        if let Ok(mut b) = self.shared.broke_off.lock() {
+            *b = (pos > 1.0).then_some((id, pos));
+        }
+        self.shared.loaded.store(false, Ordering::Relaxed);
+        let this = self.clone();
+        self.rt.spawn(async move {
+            // Another track may have been started in the meantime.
+            if this.shared.loaded.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Some(state) = this.state() {
+                let _ = playback::stop_track(&state).await;
+            }
+        });
     }
 
     fn advance(&self, explicit: bool) {
@@ -941,8 +1109,26 @@ impl Backend {
             };
             // A restored track has no pipeline yet: start it instead of resuming.
             if !this.shared.loaded.load(Ordering::Relaxed) {
-                let outcome = ctl.resume_current().await;
+                let id = this.shared.current_id.load(Ordering::Relaxed);
+                let from = this.shared.broke_off.lock().ok().and_then(|mut b| b.take());
+                let from = from.filter(|(track, _)| *track == id).map(|(_, secs)| secs);
+                let outcome = ctl.resume_current_at(from).await;
+                let started = matches!(outcome, Outcome::Playing(_));
                 this.apply(outcome).await;
+                if let Some(secs) = from.filter(|_| started) {
+                    this.shared
+                        .position
+                        .store(secs.to_bits(), Ordering::Relaxed);
+                    this.shared.expect_position(secs);
+                    if let Ok(mut w) = this.shared.went_on_from.lock() {
+                        *w = Some((id, secs));
+                    }
+                } else if from.is_some() {
+                    // Still no connection: the next try goes on from there as well.
+                    if let Ok(mut b) = this.shared.broke_off.lock() {
+                        *b = from.map(|secs| (id, secs));
+                    }
+                }
                 return;
             }
             let was_playing = this.shared.playing.load(Ordering::Relaxed);
@@ -967,7 +1153,6 @@ impl Backend {
             let Some(ctl) = this.controller() else { return };
             let on = ctl.toggle_shuffle().await;
             this.shared.shuffle.store(on, Ordering::Relaxed);
-            this.mpd_changed();
             this.ui(move |w| w.set_shuffle(on));
             if let Some(state) = this.state() {
                 let _ = playback::update_mpris_shuffle(&state, on);
@@ -989,7 +1174,6 @@ impl Backend {
     }
 
     fn publish_repeat(&self, mode: Repeat) {
-        self.mpd_changed();
         self.ui(move |w| w.set_repeat(i32::from(mode.as_u8())));
         if let Some(state) = self.state() {
             let _ = playback::update_mpris_loop_status(&state, mode.as_u8());
@@ -1009,19 +1193,21 @@ impl Backend {
         self.rt.spawn(async move {
             let Some(state) = this.state() else { return };
             if !this.shared.loaded.load(Ordering::Relaxed) {
+                // Nothing to seek in yet: the bar goes back to the start.
+                this.ui(|w| w.set_progress(0.0));
                 return;
             }
+            this.shared.expect_position(secs);
             if let Err(e) = playback::seek_track(&state, secs).await {
                 tracing::warn!("seek: {}", e.log_safe());
                 return;
             }
             slate_core::mcp::hooks::seeked(&state, secs as u32);
             this.resume_dismiss_if_past(secs);
-            this.party_state_changed(secs, this.shared.playing.load(Ordering::Relaxed));
             this.shared
                 .position
                 .store(secs.to_bits(), Ordering::Relaxed);
-            this.publish_now(true);
+            this.publish_now();
             let dur = this.shared.duration();
             let text = images::format_time(secs);
             this.ui(move |w| {
@@ -1046,8 +1232,6 @@ impl Backend {
 
     pub fn set_volume(&self, level: f32) {
         let level = level.clamp(0.0, 1.0);
-        self.shared.volume.store(level.to_bits(), Ordering::Relaxed);
-        self.mpd_changed();
         self.ui(move |w| w.set_volume(level));
         let Some(state) = self.state() else { return };
         // Dragging the bar fires this per pointer event. The audible change is
@@ -1069,16 +1253,6 @@ impl Backend {
             })
             .await;
         });
-    }
-
-    /// The account generation now; compare with [`Self::same_account`] after waiting.
-    pub(crate) fn account_epoch(&self) -> u64 {
-        self.shared.account_epoch.load(Ordering::SeqCst)
-    }
-
-    /// No sign-out happened since `epoch` was read.
-    pub(crate) fn same_account(&self, epoch: u64) -> bool {
-        self.account_epoch() == epoch
     }
 
     pub(crate) fn current_track_id(&self) -> Option<u64> {
@@ -1119,8 +1293,6 @@ impl Backend {
         }
         crate::resume::allow();
         crate::device_memory::allow();
-        crate::alarm::allow();
-        self.alarm_start();
         let pending = self.pending_link.lock().ok().and_then(|mut p| p.take());
         match pending {
             Some(link) => self.open_link(&link),
@@ -1173,8 +1345,6 @@ impl Backend {
             Some(DeepLink::Mix(m)) => self.navigate(Route::Mix(m)),
             Some(DeepLink::Track(id)) => self.play_track_id(&id.to_string()),
             Some(DeepLink::Video(id)) => self.play_video(id),
-            Some(DeepLink::Party(t)) => self.party_link_opened(t),
-            Some(DeepLink::Queue(l)) => self.queue_link_opened(&l),
             None => tracing::debug!("ignored an unrecognised link"),
         }
     }
@@ -1203,9 +1373,6 @@ impl Backend {
         let pos = f32::from_bits(self.shared.position.load(Ordering::Relaxed));
         match c {
             Control::Play if !playing => self.toggle_play(),
-            // While an alarm rings, pausing it (the notice, MPRIS, a media key) is a snooze.
-            Control::Pause if playing && crate::alarm::ringing() => self.alarm_snooze(),
-            Control::PlayPause if playing && crate::alarm::ringing() => self.alarm_snooze(),
             Control::Pause if playing => self.toggle_play(),
             Control::PlayPause => self.toggle_play(),
             Control::Play | Control::Pause => {}
@@ -1393,6 +1560,12 @@ impl Backend {
     }
 }
 
+/// Whether a track of `duration` seconds that ended at `pos` was cut short. The margin allows
+/// for the half-second poll and for metadata that is a little off.
+fn broke_off_early(pos: f32, duration: f32) -> bool {
+    pos > 1.0 && duration - pos > 15.0
+}
+
 /// What the user reads for an `audio-error` event.
 fn audio_error_text(kind: &str, detail: Option<&str>) -> String {
     let detail = detail.map(str::trim).filter(|d| !d.is_empty());
@@ -1407,6 +1580,7 @@ fn audio_error_text(kind: &str, detail: Option<&str>) -> String {
         "format_change_failed" => detail
             .unwrap_or("The audio device could not switch to this track's format.")
             .into(),
+        "interrupted" => "The stream was interrupted. Press Play to go on from there.".into(),
         "device_disconnected" => "The audio device was disconnected.".into(),
         "device_changed" => "The audio device changed; playback stopped.".into(),
         _ => match detail {
@@ -1418,7 +1592,15 @@ fn audio_error_text(kind: &str, detail: Option<&str>) -> String {
 
 #[cfg(test)]
 mod audio_error_tests {
-    use super::audio_error_text;
+    use super::{audio_error_text, broke_off_early};
+
+    #[test]
+    fn a_stream_cut_short_is_not_a_finished_track() {
+        assert!(broke_off_early(60.0, 240.0));
+        assert!(!broke_off_early(239.0, 240.0));
+        assert!(!broke_off_early(0.0, 240.0));
+        assert!(!broke_off_early(60.0, 0.0));
+    }
 
     #[test]
     fn every_kind_reads_as_a_sentence() {

@@ -85,6 +85,7 @@ export component IconButton inherits Rectangle {
     accessible-label: root.tip;
     in property <length> side: primary ? 44px : 34px;
     callback clicked();
+    out property <bool> has-hover: ta.has-hover;
     /// Optional right-click menu with two entries.
     in property <string> menu-a;
     in property <string> menu-b;

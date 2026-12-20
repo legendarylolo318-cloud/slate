@@ -181,16 +181,6 @@ impl Runtime {
         }
     }
 
-    /// Whether anyone subscribed to `uri` (closed connections are dropped first).
-    pub fn has_subscribers(&self, uri: &str) -> bool {
-        let mut subs = lock(&self.subs);
-        subs.retain(|s| !s.peer.is_transport_closed());
-        if subs.is_empty() {
-            *lock(&self.watch) = None;
-        }
-        subs.iter().any(|s| s.uris.contains(uri))
-    }
-
     pub fn any_subscribers(&self) -> bool {
         !lock(&self.subs).is_empty()
     }

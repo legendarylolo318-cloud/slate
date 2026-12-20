@@ -4,7 +4,7 @@ A native desktop client for [TIDAL](https://tidal.com), written entirely in Rust
 [Slint](https://slint.dev) UI. No webview, no Node.
 
 > **Slate is a fork and port of [SONE](https://github.com/lullabyX/sone) by lullabyX.**
-> The backend (TIDAL client, audio engine, scrobbling, proxy handling, MCP/OBS servers)
+> The backend (TIDAL client, audio engine, scrobbling, proxy handling, MCP server)
 > comes from SONE; the Tauri + React frontend was replaced by a Slint UI and the logic
 > that lived in the frontend (queue, shuffle/repeat, lyrics timing, themes) was ported to Rust.
 > All credit for the original design and backend goes to lullabyX and SONE's contributors.
@@ -36,7 +36,7 @@ A native desktop client for [TIDAL](https://tidal.com), written entirely in Rust
 - Playlist tools: remove duplicates, compare two playlists and merge them, smart playlists
   (rules on loved tracks, artist, quality, year, date added…, kept on your computer),
   suggested tracks under your own playlists, "Other versions…" (remaster, live, explicit /
-  clean, Dolby Atmos) with replace in place, export to CSV / M3U and import from them.
+  clean, Dolby Atmos) with replace in place, export to CSV / M3U.
 - Ctrl+F filter and quality chips (Lossless / Hi-Res / Atmos) on playlist, album, Loved
   Tracks and mix pages; Go to album / artist from any track.
 - Synced lyrics (click a line to seek), full-screen lyrics (`F11`) over a blurred cover, full-screen player, adaptive mini-player window,
@@ -50,13 +50,13 @@ A native desktop client for [TIDAL](https://tidal.com), written entirely in Rust
   remembered per output device.
 - Scrobbling to Last.fm, Libre.fm and ListenBrainz; TIDAL play reporting (toggleable);
   Discord Rich Presence with your own text templates and per-playlist hiding.
-- Listening party: listen together with friends, in sync, with emoji reactions (see below).
 - Multi-select in track lists (Ctrl / Shift click, Ctrl+A), smarter shuffle (no same artist or album
   back to back, optional), a per-track lyrics timing nudge, "Like current track" from a global
   shortcut or the tray, and an optional LLM "DJ mixer" (see below).
+- Private session (Settings → Scrobbling): until you quit, nothing is scrobbled or reported.
+- Keeps the computer awake while music plays, and the screen on only in full screen or for videos.
 - HTTP / HTTPS / SOCKS5 proxy with fail-closed behaviour.
-- MCP server (`127.0.0.1:5577`) and OBS overlay (`127.0.0.1:5578`), both off by default. The
-  MCP server has queue, search, playlist and context tools, an optional access token,
+- MCP server (`127.0.0.1:5577`), off by default, with queue, search, playlist and context tools, an optional access token,
   read-only mode, in-app approval of destructive calls and an activity log with undo for AI
   agents: see [docs-assets/MCP.md](docs-assets/MCP.md).
 - 16 theme presets (one of them High Contrast) plus your own themes (editor with contrast warnings, palette from the
@@ -68,8 +68,7 @@ A native desktop client for [TIDAL](https://tidal.com), written entirely in Rust
   `M` mute, `S` shuffle, `R` repeat, `Q` queue, `L` lyrics, `F` full screen, `/` search,
   `Ctrl+F` filter, `F11` full-screen lyrics, `Ctrl+Z` / `Ctrl+Shift+Z` queue undo / redo, `?` shortcut sheet.
 - Personal tags (right-click → Tags…, a Tags page in the sidebar), queue undo / redo (`Ctrl+Z` /
-  `Ctrl+Shift+Z`), and "Copy share card" / "Copy link" on any track. Share cards come in four
-  themes (right-click → Share card theme: Dark, Light, Album colour, Minimal); the last one is kept.
+  `Ctrl+Shift+Z`), and "Copy link" on any track.
 - Resume points for long tracks: leave a track of 20 minutes or more part-way (a DJ mix, a live
   set, an audiobook chapter) and starting it again offers "Resume at mm:ss". Nothing seeks by
   itself; points are kept for 500 tracks and forgotten at sign-out.
@@ -82,47 +81,10 @@ A native desktop client for [TIDAL](https://tidal.com), written entirely in Rust
   where apps cannot keep a window on top).
 - Queue "⋯" → Stop after this track, and optional desktop notifications on track change
   (Settings → General; Linux).
-- Queue "⋯" → Copy queue link: share the queue (up to 500 tracks) as a `slate://queue/…` link;
-  opening one asks whether to replace the queue or add to it.
-- Wake-up alarm (Settings → General): a time and days, what to play, a fade-in from silence and a
-  10-minute snooze. Nothing runs until an alarm is set.
-- Import from Spotify (account export, Exportify CSV) or Apple Music (`Library.xml`, privacy
-  export CSV): tracks are matched by ISRC, then title, artist and length, and you review the
-  matches before any playlist is made.
 - Settings search, keyboard focus rings and Tab navigation, tooltips and screen-reader names on
   icon buttons, Reduce motion (Settings → Appearance; can follow GNOME's setting).
 - Single instance with `tidal://` and `slate://` links, profile editing, a daily update check
   against this repository's releases (can be turned off).
-
-## Listening party
-
-Settings → Party → Host gives you a `slate://party/…` link to copy. Friends open the
-link (or paste it under Join) and their Slate follows yours: track, play / pause, seek and
-the next few tracks. Guests can suggest tracks for you to approve. When you end the party you can save the tracks that
-played as a playlist.
-
-As host you can limit how many tracks each guest may request in the whole party (Settings →
-Party → Requests per guest; a request you turn down does not count) and let your own queued
-picks play before guests' requests ("My picks play first"). Both are enforced by the host only,
-so guests on older Slate versions see the limit as a normal refusal. The limit counts guests by
-name, so it keeps honest guests in check rather than stopping someone who rejoins under another
-name.
-
-- **Everyone needs their own TIDAL subscription.** Only playback state is shared; each person
-  streams from their own account. A track not available in a guest's region is skipped for
-  that guest.
-- **No ports to open.** Peers connect directly and encrypted (QUIC via
-  [iroh](https://iroh.computer)), with hole punching and a relay fallback when a direct
-  connection is not possible.
-- **Custom relay:** set your own `iroh-relay` URL under Settings → Party if you prefer not to
-  use the public relays.
-- Up to 10 guests. Kicking a guest makes a new invite link. Nothing party-related runs until
-  a party starts, and ending it closes everything. Builds without the `party` Cargo feature
-  have no party at all.
-
-Guests and the host can react to the current track with 👍 ❤️ 🔥 😂 🎉 👏 (shown next to the player;
-the host sees the counts). If the host disappears, the co-host (or the guest who joined first) can take
-the party over and the other guests follow to the new host without a new link.
 
 ## DJ mixer
 
@@ -140,26 +102,7 @@ matching tracks and queues a block of them.
 Security, performance and feature-parity review results are in [REVIEW.md](REVIEW.md).
 
 `slate --self-test --network` checks that GStreamer finds the plugins it needs and can
-stream over HTTPS, then exits (useful for packaged builds). `slate --self-test --party-relay`
-checks that the iroh relay a party would use (the default, or your custom one) is reachable.
-
-## Phone remote (MPD)
-
-Slate can speak the MPD protocol, so MPD clients (M.A.L.P. on Android, MaximumMPD and Rigelian on iPhone, `mpc` on a computer) can control it. It is off by default and no socket exists until you switch it on.
-
-1. Settings → Integrations → **MPD server**: switch it on. It listens on `127.0.0.1:6600` (this computer only).
-2. For a phone, switch on **Allow LAN**. Slate then listens on every network interface and generates a password; the settings page shows the password and your `IP:port`. **Copy** puts the password on the clipboard.
-3. In the app, add a server: host = the IP shown, port = 6600, password = the one from Slate.
-   - **iPhone** (MaximumMPD / Rigelian): Settings → add server, enter host, port and password, then pick it.
-   - **Android** (M.A.L.P.): Settings → Profiles → add profile, same three fields.
-4. Firewall: allow TCP 6600 from your local network.
-   - ufw: `sudo ufw allow from 192.168.0.0/16 to any port 6600 proto tcp`
-   - firewalld: `sudo firewall-cmd --add-port=6600/tcp` (add `--permanent` to keep it)
-   - Windows: choose **Private networks** in the prompt Windows shows the first time.
-
-Your TIDAL playlists appear as stored playlists, search uses TIDAL track search, and the MPD playlist is the playing track followed by the queue. Limits: 8 clients, 60 commands per 10 s each, idle connections close after 10 minutes.
-
-**Warning:** anyone on the network who has the password can control playback. Use LAN mode on trusted networks only.
+stream over HTTPS, then exits (useful for packaged builds).
 
 ## Build
 
@@ -222,7 +165,7 @@ Slate tries Skia (Vulkan), then Skia (OpenGL), then FemtoVG, then the software r
 relaunching itself with the next one if a renderer fails to start, and logs the one in use.
 Force one with Slint's variable, e.g. `SLINT_BACKEND=winit-femtovg` or
 `SLINT_BACKEND=winit-software`. Cargo features: `renderer-skia-vulkan`, `renderer-femtovg`,
-`renderer-software` and `party` (all on by default).
+`renderer-software` (all on by default).
 
 ## Development
 

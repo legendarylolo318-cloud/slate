@@ -68,6 +68,9 @@ pub struct DbusInhibitor {
     gnome: Option<(zbus::Connection, u32)>,
     sleep_fd: Option<OwnedFd>,
     portal_conn: Option<zbus::Connection>,
+    /// Suspend only: blanking and locking still happen.
+    awake_portal: Option<zbus::Connection>,
+    awake_gnome: Option<(zbus::Connection, u32)>,
 }
 
 impl DbusInhibitor {
@@ -77,6 +80,48 @@ impl DbusInhibitor {
             gnome: None,
             sleep_fd: None,
             portal_conn: None,
+            awake_portal: None,
+            awake_gnome: None,
+        }
+    }
+
+    /// Keeps the computer from suspending while music plays; the screen may still blank and
+    /// lock. GNOME and KDE both map the portal's flag 4 to suspend only, and the direct GNOME
+    /// call covers sessions without a portal. No logind block: GNOME's own Suspend menu would
+    /// then ask for a password.
+    pub async fn hold_awake(&mut self) {
+        const REASON: &str = "Playing music";
+        const SUSPEND: u32 = 4;
+        if let Ok(conn) = zbus::Connection::session().await {
+            if let Ok(proxy) = PortalInhibitProxy::new(&conn).await {
+                let mut options = std::collections::HashMap::new();
+                options.insert("reason", zbus::zvariant::Value::from(REASON));
+                if proxy.inhibit("", SUSPEND, options).await.is_ok() {
+                    self.awake_portal = Some(conn);
+                }
+            }
+        }
+        if let Ok(conn) = zbus::Connection::session().await {
+            if let Ok(proxy) = GnomeSessionManagerProxy::new(&conn).await {
+                if let Ok(cookie) = proxy.inhibit("org.slate.app", 0, REASON, SUSPEND).await {
+                    self.awake_gnome = Some((conn, cookie));
+                }
+            }
+        }
+        log::info!(
+            "sleep inhibited while playing: portal={} gnome={}",
+            self.awake_portal.is_some(),
+            self.awake_gnome.is_some()
+        );
+    }
+
+    pub async fn release_awake(&mut self) {
+        // The portal's inhibition ends with its connection.
+        self.awake_portal = None;
+        if let Some((conn, cookie)) = self.awake_gnome.take() {
+            if let Ok(proxy) = GnomeSessionManagerProxy::new(&conn).await {
+                let _ = proxy.uninhibit(cookie).await;
+            }
         }
     }
 
